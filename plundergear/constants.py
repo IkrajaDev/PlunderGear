@@ -6,7 +6,7 @@ The version is named three times for a release: here, and pkgver + _tag in the P
 (PlunderGearTools/make_release_asset.sh refuses a tag where they differ)."""
 
 APP_NAME = "PlunderGear"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 APP_AUTHOR = "Ikraja"
 GITHUB_REPO = "IkrajaDev/PlunderGear"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
