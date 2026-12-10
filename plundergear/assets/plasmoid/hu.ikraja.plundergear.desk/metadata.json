@@ -1,0 +1,19 @@
+{
+    "KPlugin": {
+        "Id": "hu.ikraja.plundergear.desk",
+        "Name": "PlunderGear Monitor",
+        "Description": "One Right now card of PlunderGear on the desktop: processor, cooling, graphics, memory, network, drives, programs or space - compact or detailed",
+        "Icon": "utilities-system-monitor",
+        "Authors": [
+            {
+                "Name": "IkrajaDev"
+            }
+        ],
+        "License": "GPL-3.0-or-later",
+        "Version": "2.1",
+        "Category": "System Information",
+        "FormFactors": ["desktop"]
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

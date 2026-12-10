@@ -1,0 +1,18 @@
+{
+    "KPlugin": {
+        "Id": "hu.ikraja.plundergear.gamemode",
+        "Name": "Game mode",
+        "Description": "One click: the performance power profile, Do not disturb and Keep awake - all back as they were when it goes off",
+        "Icon": "speedometer",
+        "Authors": [
+            {
+                "Name": "IkrajaDev"
+            }
+        ],
+        "License": "GPL-3.0-or-later",
+        "Version": "1.4",
+        "Category": "System Information"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

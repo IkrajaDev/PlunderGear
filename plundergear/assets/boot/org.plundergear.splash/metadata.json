@@ -1,0 +1,13 @@
+{
+ "KPackageStructure": "Plasma/LookAndFeel",
+ "KPlugin": {
+  "Authors": [{"Name": "PlunderGear"}],
+  "Category": "",
+  "Description": "Storm with PlunderGear's glowing mint - only the splash screen (PlunderGear, Desktop > Look)",
+  "Id": "org.plundergear.splash",
+  "License": "GPL-3.0-or-later",
+  "Name": "PlunderGear Storm",
+  "Version": "1.0"
+ },
+ "X-Plasma-APIVersion": "2"
+}

@@ -1,0 +1,18 @@
+{
+    "KPlugin": {
+        "Id": "hu.ikraja.plundergear.audioswitch",
+        "Name": "Sound output",
+        "Description": "Pick where the sound goes - headset, speakers, monitor - in one click",
+        "Icon": "audio-headphones",
+        "Authors": [
+            {
+                "Name": "IkrajaDev"
+            }
+        ],
+        "License": "GPL-3.0-or-later",
+        "Version": "1.5",
+        "Category": "System Information"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

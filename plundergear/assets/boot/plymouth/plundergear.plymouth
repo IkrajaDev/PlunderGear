@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=PlunderGear
+Description=Storm with PlunderGear's glowing mint (PlunderGear, Desktop > Look)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/plundergear
+ScriptFile=/usr/share/plymouth/themes/plundergear/plundergear.script

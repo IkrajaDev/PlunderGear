@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<defs>
+<linearGradient id="t" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8fdcff"/><stop offset="1" stop-color="#4cc1ff"/></linearGradient>
+<linearGradient id="l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#36aef0"/><stop offset="1" stop-color="#1b86c8"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a7fbd"/><stop offset="1" stop-color="#0f5d91"/></linearGradient>
+</defs>
+<path d="M64 10 112 32 64 54 16 32z" fill="url(#t)"/>
+<path d="M16 32 64 54v64L16 94z" fill="url(#l)"/>
+<path d="M64 54 112 32v62l-48 24z" fill="url(#r)"/>
+<path transform="matrix(1,0.4583,-1,0.4583,64,10)" d="M14 10.0 L24 24.0 L34 10.0 M24 24.0 V38.0" fill="none" stroke="#ffffff" stroke-opacity="0.95" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path transform="matrix(1,0.4583,0,1,16,32)" d="M14 17.0 L24 31.0 L34 17.0 M24 31.0 V45.0" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path transform="matrix(1,-0.4583,0,1,64,54)" d="M14 17.0 L24 31.0 L34 17.0 M24 31.0 V45.0" fill="none" stroke="#ffffff" stroke-opacity="0.72" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M16 32 64 54 112 32M64 54v64" fill="none" stroke="#0b2426" stroke-opacity=".35" stroke-width="2.5"/>
+</svg>

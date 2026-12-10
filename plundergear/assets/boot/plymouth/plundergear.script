@@ -1,0 +1,98 @@
+# PlunderGear boot splash: Storm, a ship's wheel turning in a breathing mint glow, a glowing mint progress bar,
+# and the disk password box (an encrypted disk) - PlunderGear, Desktop > Look
+W = Window.GetWidth();
+H = Window.GetHeight();
+Window.SetBackgroundTopColor(0.027, 0.102, 0.106);
+Window.SetBackgroundBottomColor(0.016, 0.067, 0.071);
+
+# the picture fills the screen (cropped, never stretched)
+bg = Image("storm.png");
+k = Math.Max(W / bg.GetWidth(), H / bg.GetHeight());
+bg_s = bg.Scale(Math.Int(bg.GetWidth() * k + 1), Math.Int(bg.GetHeight() * k + 1));
+bg_sp = Sprite(bg_s);
+bg_sp.SetPosition(Math.Int((W - bg_s.GetWidth()) / 2), Math.Int((H - bg_s.GetHeight()) / 2), -100);
+
+# a ship's wheel in glowing mint, turning slowly (a fifth of the screen high)
+size = Math.Int(H * 0.20);
+wheel = Image("wheel.png").Scale(size, size);
+glow = Image("glow.png").Scale(Math.Int(size * 1.7), Math.Int(size * 1.7));
+cx = W / 2;
+cy = H * 0.44;
+glow_sp = Sprite(glow);
+glow_sp.SetPosition(Math.Int(cx - glow.GetWidth() / 2), Math.Int(cy - glow.GetHeight() / 2), 1);
+logo_sp = Sprite(wheel);
+logo_sp.SetPosition(Math.Int(cx - size / 2), Math.Int(cy - size / 2), 2);
+
+# progress: a dark track with a glowing mint bar
+bw = Math.Int(Math.Min(W * 0.28, H * 0.5));
+track = Image("track.png").Scale(bw + Math.Int(bw * 0.04), Math.Int(H * 0.022));
+track_sp = Sprite(track);
+ty = Math.Int(cy + size * 0.85);
+track_sp.SetPosition(Math.Int(cx - track.GetWidth() / 2), ty, 3);
+bar_img = Image("bar.png");
+bar_h = Math.Int(H * 0.022);
+bar_sp = Sprite();
+bar_sp.SetPosition(Math.Int(cx - track.GetWidth() / 2), ty, 4);
+
+fun progress_cb(duration, progress) {
+    w = Math.Int(track.GetWidth() * progress);
+    if (w < bar_h) w = bar_h;
+    bar_sp.SetImage(bar_img.Scale(w, bar_h));
+}
+Plymouth.SetBootProgressFunction(progress_cb);
+
+# the glow breathes slowly (like PlunderHub's lit parts)
+t = 0;
+fun refresh_cb() {
+    t++;
+    glow_sp.SetOpacity(0.70 + 0.30 * Math.Sin(t / 30));
+    r = wheel.Rotate(t * 0.02);
+    logo_sp.SetImage(r);
+    logo_sp.SetPosition(Math.Int(cx - r.GetWidth() / 2), Math.Int(cy - r.GetHeight() / 2), 2);
+}
+Plymouth.SetRefreshFunction(refresh_cb);
+
+# --- the disk password (LUKS) and questions
+entry_sp = Sprite();
+prompt_sp = Sprite();
+bullets = [];
+fun show_entry(prompt_text, n) {
+    entry = Image("entry.png").Scale(Math.Int(H * 0.42), Math.Int(H * 0.055));
+    entry_sp.SetImage(entry);
+    ex = Math.Int(cx - entry.GetWidth() / 2);
+    ey = Math.Int(ty + H * 0.06);
+    entry_sp.SetPosition(ex, ey, 10);
+    entry_sp.SetOpacity(1);
+    pt = Image.Text(prompt_text, 0.92, 0.96, 0.95, 1, "Sans " + Math.Int(H / 54));
+    prompt_sp.SetImage(pt);
+    prompt_sp.SetPosition(Math.Int(cx - pt.GetWidth() / 2), Math.Int(ey - pt.GetHeight() - H * 0.012), 10);
+    prompt_sp.SetOpacity(1);
+    for (i = 0; bullets[i]; i++) bullets[i].SetOpacity(0);
+    bs = Math.Int(H * 0.016);
+    b_img = Image("bullet.png").Scale(bs, bs);
+    for (i = 0; i < n && i < 24; i++) {
+        if (!bullets[i]) bullets[i] = Sprite(b_img);
+        bullets[i].SetImage(b_img);
+        bullets[i].SetPosition(Math.Int(ex + H * 0.02 + i * bs * 1.5), Math.Int(ey + (entry.GetHeight() - bs) / 2), 11);
+        bullets[i].SetOpacity(1);
+    }
+}
+fun password_cb(prompt, n) { show_entry(prompt, n); }
+fun question_cb(prompt, entry_text) { show_entry(prompt + " " + entry_text, 0); }
+fun normal_cb() {
+    entry_sp.SetOpacity(0);
+    prompt_sp.SetOpacity(0);
+    for (i = 0; bullets[i]; i++) bullets[i].SetOpacity(0);
+}
+Plymouth.SetDisplayPasswordFunction(password_cb);
+Plymouth.SetDisplayQuestionFunction(question_cb);
+Plymouth.SetDisplayNormalFunction(normal_cb);
+
+# messages (e.g. a disk check) under the bar
+msg_sp = Sprite();
+fun message_cb(text) {
+    m = Image.Text(text, 0.72, 0.85, 0.82, 1, "Sans " + Math.Int(H / 70));
+    msg_sp.SetImage(m);
+    msg_sp.SetPosition(Math.Int(cx - m.GetWidth() / 2), Math.Int(H * 0.92), 10);
+}
+Plymouth.SetMessageFunction(message_cb);

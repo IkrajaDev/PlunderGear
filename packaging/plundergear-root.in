@@ -1,0 +1,4 @@
+#!/bin/sh
+# /usr/lib/plundergear/plundergear-root - what pkexec starts (named in hu.ikraja.PlunderGear.policy).
+# @APPDIR@ = where the package puts the plundergear/ folder (e.g. /usr/lib/plundergear).
+exec /usr/bin/python3 -I @APPDIR@/plundergear/root_helper.py "$@"

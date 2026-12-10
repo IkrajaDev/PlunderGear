@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<defs>
+<linearGradient id="t" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b8f39b"/><stop offset="1" stop-color="#8feb60"/></linearGradient>
+<linearGradient id="l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#72e637"/><stop offset="1" stop-color="#55cc19"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4bb616"/><stop offset="1" stop-color="#398811"/></linearGradient>
+</defs>
+<path d="M64 10 112 32 64 54 16 32z" fill="url(#t)"/>
+<path d="M16 32 64 54v64L16 94z" fill="url(#l)"/>
+<path d="M64 54 112 32v62l-48 24z" fill="url(#r)"/>
+<path transform="matrix(1,0.4583,-1,0.4583,64,10)" d="M15 10 L33 38 M33 10 L15 38" fill="none" stroke="#ffffff" stroke-opacity="0.95" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path transform="matrix(1,0.4583,0,1,16,32)" d="M15 17 L33 45 M33 17 L15 45" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path transform="matrix(1,-0.4583,0,1,64,54)" d="M15 17 L33 45 M33 17 L15 45" fill="none" stroke="#ffffff" stroke-opacity="0.72" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M16 32 64 54 112 32M64 54v64" fill="none" stroke="#0b2426" stroke-opacity=".35" stroke-width="2.5"/>
+</svg>

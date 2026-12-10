@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <!-- the button colour (PlunderGear: Desktop -> Panel -> Button colours): "plundergear" / "theme";
+         PlunderGear writes it into every PlunderGear button at once (user 12-02: a 30 s file check never came) -->
+    <entry name="colors" type="String">
+      <default></default>
+    </entry>
+    <!-- "mint" while PlunderOS > Glowing mint icons is on (user 12-04): the icon in glowing mint -->
+    <entry name="icons" type="String">
+      <default></default>
+    </entry>
+  </group>
+</kcfg>

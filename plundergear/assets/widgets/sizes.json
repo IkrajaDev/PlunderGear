@@ -1,0 +1,74 @@
+{
+ "cooling-compact": [
+  300,
+  100
+ ],
+ "cooling-detailed": [
+  380,
+  200
+ ],
+ "cpu-compact": [
+  300,
+  102
+ ],
+ "cpu-detailed": [
+  380,
+  209
+ ],
+ "drives-compact": [
+  300,
+  93
+ ],
+ "drives-detailed": [
+  380,
+  247
+ ],
+ "fans-compact": [
+  300,
+  100
+ ],
+ "fans-detailed": [
+  380,
+  118
+ ],
+ "gpu-compact": [
+  300,
+  102
+ ],
+ "gpu-detailed": [
+  380,
+  222
+ ],
+ "memory-compact": [
+  300,
+  115
+ ],
+ "memory-detailed": [
+  380,
+  293
+ ],
+ "network-compact": [
+  300,
+  93
+ ],
+ "network-detailed": [
+  380,
+  251
+ ],
+ "programs-compact": [
+  300,
+  126
+ ],
+ "programs-detailed": [
+  380,
+  213
+ ],
+ "space-compact": [
+  300,
+  165
+ ],
+ "space-detailed": [
+  380,
+  256
+ ]
+}

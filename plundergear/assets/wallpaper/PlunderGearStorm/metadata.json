@@ -1,0 +1,11 @@
+{
+ "KPlugin": {
+  "Id": "PlunderGearStorm",
+  "Name": "Storm",
+  "Authors": [
+   {
+    "Name": "PlunderGear"
+   }
+  ]
+ }
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PlunderGear
+GenericName=System setup
+Comment=Set up and look after Arch Linux with KDE Plasma: programs, gaming, drives, updates, snapshots
+Exec=plundergear
+Icon=plundergear
+Terminal=false
+Categories=System;Settings;
+Keywords=setup;install;update;drivers;gaming;snapshot;arch;kde;
+StartupWMClass=plundergear
+StartupNotify=true

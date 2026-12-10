@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <!-- PlunderGear writes these when it puts the widget on the desktop -->
+    <!-- cpu / cooling / gpu / memory / network / drives / programs / space -->
+    <entry name="card" type="String"><default>cpu</default></entry>
+    <!-- compact / detailed -->
+    <entry name="style" type="String"><default>detailed</default></entry>
+    <!-- the graphics card: its number in the KDE sensors (gpu/gpuN) and the exact name PlunderGear found -->
+    <entry name="gpu" type="Int"><default>0</default></entry>
+    <entry name="gpuName" type="String"><default></default></entry>
+    <!-- where PlunderGear keeps it: top-left / top / top-right / left / right / bottom-left / bottom / bottom-right -->
+    <entry name="anchor" type="String"><default>top-left</default></entry>
+    <!-- the widget writes its card's real height here (at its width): PlunderGear sizes the desktop's box to it -->
+    <entry name="naturalHeight" type="Int"><default>0</default></entry>
+    <!-- PlunderGear sets it just before it takes the widget off itself (to put it out again): no tidy asked then -->
+    <entry name="leaving" type="Bool"><default>false</default></entry>
+  </group>
+</kcfg>

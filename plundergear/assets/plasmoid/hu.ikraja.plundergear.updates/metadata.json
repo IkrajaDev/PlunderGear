@@ -1,0 +1,18 @@
+{
+    "KPlugin": {
+        "Id": "hu.ikraja.plundergear.updates",
+        "Name": "PlunderGear Update",
+        "Description": "PlunderGear in the panel (KDE Plasma only): looks for updates every hour (Arch, AUR, Flatpak) and installs them without opening PlunderGear",
+        "Icon": "system-software-update",
+        "Authors": [
+            {
+                "Name": "IkrajaDev"
+            }
+        ],
+        "License": "GPL-3.0-or-later",
+        "Version": "1.10",
+        "Category": "System Information"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

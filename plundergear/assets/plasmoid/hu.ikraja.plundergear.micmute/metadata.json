@@ -1,0 +1,18 @@
+{
+    "KPlugin": {
+        "Id": "hu.ikraja.plundergear.micmute",
+        "Name": "Microphone mute",
+        "Description": "One click mutes the microphone - the button turns red while it is muted",
+        "Icon": "microphone-sensitive",
+        "Authors": [
+            {
+                "Name": "IkrajaDev"
+            }
+        ],
+        "License": "GPL-3.0-or-later",
+        "Version": "1.4",
+        "Category": "System Information"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
