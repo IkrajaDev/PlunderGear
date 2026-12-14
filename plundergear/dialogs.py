@@ -21,6 +21,9 @@ class Choice:
         self.picture = picture
 
 
+PANEL_H = 48
+
+
 def workarea(win=None) -> Tuple[int, int]:
     """The usable screen (without panels) the window is on, in logical px. Dev aid:
     PLUNDERGEAR_FAKE_WORKAREA=800x450 (1600x900 at 200 %)."""
@@ -36,8 +39,11 @@ def workarea(win=None) -> Tuple[int, int]:
         mon = disp.get_monitor_at_window(gw) if gw is not None else disp.get_primary_monitor() or disp.get_monitor(0)
     if mon is None:
         return 1280, 720
-    r = mon.get_workarea()
-    return r.width, r.height
+    r, full = mon.get_workarea(), mon.get_geometry()
+    h = r.height
+    if h == full.height and "Wayland" in type(disp).__name__:
+        h -= PANEL_H                # Wayland tells no one about the panels: room for a usual one (VM 12-14)
+    return r.width, h
 
 
 def small_screen(win=None) -> bool:
@@ -52,41 +58,66 @@ def screen_width(want: int, parent=None, room: int = 80) -> int:
     return min(want, max(320, workarea(parent)[0] - room))
 
 
+class FitScroller(Gtk.ScrolledWindow):
+    """A scroller that asks for its child's real height at the width it gets, at most `most_h` (GTK3's own passes
+    on the height at no particular width: on KWin the welcome window opened as tall as the screen because of one
+    page's 2246 px, and never shrank back; user 12-14)."""
+    __gtype_name__ = "PlunderGearFitScroller"
+
+    def __init__(self, child: Gtk.Widget, most_w: int, most_h: int):
+        super().__init__()
+        self.most_w, self.most_h = most_w, most_h
+        # no scrollbar (nor its room) while it all fits: the window looks as it always did
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
+        self.set_overlay_scrolling(False)
+        self.get_style_context().add_class("settings-scroll")
+        self.inner = child
+        self.add(child)
+        vp = self.get_child()
+        if isinstance(vp, Gtk.Viewport):
+            vp.set_shadow_type(Gtk.ShadowType.NONE)
+        child.connect("size-allocate", lambda *_a: GLib.idle_add(self._bar))
+
+    def _width(self):
+        least, nat = self.inner.get_preferred_width()
+        return least, max(least, min(nat, self.most_w))
+
+    def _height(self, width: int) -> int:
+        return min(self.most_h, self.inner.get_preferred_height_for_width(max(width, self._width()[0]))[1])
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_get_preferred_width(self):
+        return self._width()
+
+    def do_get_preferred_width_for_height(self, _h):
+        return self._width()
+
+    def do_get_preferred_height(self):
+        h = self._height(self._width()[1])
+        return h, h
+
+    def do_get_preferred_height_for_width(self, width):
+        h = self._height(width)
+        return h, h
+
+    def _bar(self) -> bool:
+        """The scrollbar only when the content is taller than the screen lets it be."""
+        width = self.inner.get_allocated_width()
+        if width > 1:
+            need = self.inner.get_preferred_height_for_width(width)[1]
+            pol = Gtk.PolicyType.AUTOMATIC if need > self.most_h else Gtk.PolicyType.EXTERNAL
+            if self.get_policy()[1] != pol:
+                self.set_policy(Gtk.PolicyType.NEVER, pol)
+        return False
+
+
 def fit_screen(child: Gtk.Widget, parent=None, room_w: int = 80, room_h: int = 160) -> Gtk.ScrolledWindow:
     """child in a scroller as big as its natural size, but never bigger than the screen less room_w / room_h
     (a small screen / big scale: it scrolls instead of the window running off the screen; user 12-10)."""
     w, h = workarea(parent)
-    sc = Gtk.ScrolledWindow()
-    # no scrollbar (nor its room) while it all fits: the window looks as it always did. EXTERNAL, not NEVER:
-    # NEVER asks the content's height at its narrowest (wrapped texts very tall) - fit() measures it instead
-    sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.EXTERNAL)
-    sc.set_overlay_scrolling(False)
-    sc.get_style_context().add_class("settings-scroll")
-    sc.set_propagate_natural_width(True)
-    sc.set_propagate_natural_height(True)
-    sc.set_max_content_width(max(300, w - room_w))
-    most = max(120, h - room_h)
-    sc.set_max_content_height(most)
-    sc.add(child)
-    vp = sc.get_child()
-    if isinstance(vp, Gtk.Viewport):
-        vp.set_shadow_type(Gtk.ShadowType.NONE)
-
-    def fit():
-        # GTK3's scroller doesn't pass the content's height at its real width on: asked here, once laid out
-        width = child.get_allocated_width()
-        if width > 1:
-            need = child.get_preferred_height_for_width(width)[1]
-            pol = Gtk.PolicyType.AUTOMATIC if need > most else Gtk.PolicyType.EXTERNAL
-            if sc.get_policy()[1] != pol:
-                sc.set_policy(Gtk.PolicyType.NEVER, pol)
-            want = min(most, need)
-            if sc.get_min_content_height() != want:
-                sc.set_min_content_height(-1)
-                sc.set_min_content_height(want)
-        return False
-    child.connect("size-allocate", lambda *_a: GLib.idle_add(fit))
-    return sc
+    return FitScroller(child, max(300, w - room_w), max(120, h - room_h))
 
 
 def _label(text: str, css: str, center: bool = True) -> Gtk.Label:
@@ -104,9 +135,11 @@ def _label(text: str, css: str, center: bool = True) -> Gtk.Label:
 def ask(parent: Optional[Gtk.Window], picture: Optional[Gtk.Widget], title: str, text: str,
         ok: str, cancel: str = "Cancel", choices: Optional[List[Choice]] = None, default: int = 0,
         ok_for: Optional[Callable[[int], str]] = None, danger: bool = False,
-        field: Optional[Gtk.Widget] = None, extra: Optional[Gtk.Button] = None) -> Tuple[bool, int]:
+        field: Optional[Gtk.Widget] = None, extra: Optional[Gtk.Button] = None,
+        careful: bool = False) -> Tuple[bool, int]:
     """Shows the window and waits. Returns (pressed ok, index of the chosen card); extra: a third button
-    (the caller's, between the two) - pressing it returns (True, -1)."""
+    (the caller's, between the two) - pressing it returns (True, -1). careful: a yes nobody gives by accident - the
+    keyboard is on the no, and the yes wakes up a moment later (a double click / Enter meant for the question before)."""
     if not isinstance(parent, Gtk.Window):              # a late answer for a page no longer in a window
         app = Gtk.Application.get_default()
         parent = app.get_active_window() if app else None
@@ -189,7 +222,10 @@ def ask(parent: Optional[Gtk.Window], picture: Optional[Gtk.Widget], title: str,
     d.show_all()
     if isinstance(field, Gtk.Entry):
         field.connect("activate", lambda *_: ok_btn.clicked())
-    (field if field is not None else ok_btn).grab_focus()
+    (field if field is not None else cancel_btn if careful and cancel else ok_btn).grab_focus()
+    if careful:
+        ok_btn.set_sensitive(False)
+        GLib.timeout_add(900, lambda: ok_btn.set_sensitive(True) and False)
     resp = d.run()
     if field is not None and field.get_parent() is not None:
         field.get_parent().remove(field)    # keep it alive: destroy() would empty it before the caller reads it

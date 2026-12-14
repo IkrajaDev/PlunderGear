@@ -30,6 +30,11 @@ if __name__ == "__main__":
         if shutil.which("kdialog") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             subprocess.run(["kdialog", "--title", "PlunderGear", "--sorry", text])
         sys.exit(1)
+    # started by a script with "&": SIGINT is ignored, and every program started from here would ignore it too -
+    # Stop couldn't stop a download. A handler of our own that does nothing isn't handed down.
+    import signal
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, lambda *_a: None)
     if os.environ.get("PLUNDERGEAR_DRYRUN"):    # tests: programs that would change the machine are held back
         from plundergear import dryrun
         dryrun.install()

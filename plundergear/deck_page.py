@@ -265,8 +265,8 @@ class Ring(Gtk.DrawingArea):
         cr.set_source_rgb(*dim)
         cr.move_to(x + nw + 3, y + nh - ph - 5)
         PangoCairo.show_layout(cr, pct)
-        cap, (cw, _ch) = self._layout(cr, self.caption, "Bold 8")
-        cr.move_to(cx - cw / 2, size - 30)
+        cap, (cw, ch) = self._layout(cr, self.caption, f"Bold {8 * theme.text_scale_now() / 100:.1f}")
+        cr.move_to(cx - cw / 2, size - 30 - max(0, ch - 14) / 2)
         PangoCairo.show_layout(cr, cap)
         return False
 
@@ -884,7 +884,7 @@ class DeckPage:
         for name, v in parts:
             if v >= self.HOT[name] and not hot:
                 hot = tr("{part} is hot").format(part=tr(name))
-        return "   ".join(f"{tr(n)} {v:.0f}°" for n, v in parts), (Raw(hot) if hot else "")
+        return "   ".join(f"{tr(n)}\u00a0{v:.0f}°" for n, v in parts), (Raw(hot) if hot else "")
 
     def _drive_temps(self) -> List[tuple]:
         """[(drive name, °C)] of every SSD / HDD: its own sensor (read each time), else SMART (read with Deck)."""
@@ -1769,6 +1769,7 @@ class DeckPage:
             b = Gtk.Button(label=text)
             b.set_can_focus(False)
             b.get_style_context().add_class("chip")
+            b.get_style_context().add_class("card-action")      # the same letters as Widgets next to them (user 12-14)
             if self.lay["live"]["small"] == small:
                 b.get_style_context().add_class("chip-on")
             b.connect("clicked", lambda _b, sm=small: self._set_small("live", sm))
@@ -1821,7 +1822,8 @@ class DeckPage:
             return value_lbl
         if mark[0] == "mic2":
             # user 12-09: two labelled pills that fill the card - picture, short name, tick / cross
-            row = Gtk.Box(spacing=8, homogeneous=True)
+            row = Flex(spacing=8, folded_spacing=4, whole=True)      # under each other with big letters (12-14)
+            row.set_homogeneous(True)
             for pic, on, name, tip_on, tip_off in (
                     ("mic", mark[1], "Filter", "The noise filter is on", "The noise filter is off"),
                     ("key-round", mark[2], "Guard", "Nobody can turn it down", "Programs may turn it down")):
@@ -2046,15 +2048,19 @@ class DeckPage:
         box.pack_start(top, False, False, 0)
         val = _label(value, "card-value-sm " + (css or ""))
         val.set_max_width_chars(24)          # a long value never widens the card (the grid keeps its columns)
-        if " · " in value:                   # Updates by source (user 12-09): onto more lines, never cut
+        if " · " in value or title == "TEMPERATURES":    # by source / by part (user 12-09): onto more lines, never cut
             val.set_ellipsize(Pango.EllipsizeMode.NONE)
             val.set_line_wrap(True)
             val.set_line_wrap_mode(Pango.WrapMode.WORD)
         else:
+            val.set_line_wrap(True)                          # a second line before anything is cut (12-14)
+            val.set_line_wrap_mode(Pango.WrapMode.WORD)
+            val.set_lines(2)
             val.set_ellipsize(Pango.EllipsizeMode.END)
         if extra is not None and not isinstance(extra, Gtk.DrawingArea):
             # user 12-09: a button on the value's line, at its right end (the title keeps its room)
-            vrow = Gtk.Box(spacing=8)
+            # under the value when both don't fit: big letters, a narrow card (user 12-14: "Yest…")
+            vrow = Flex(spacing=8, folded_spacing=4, whole=True)
             vrow.pack_start(self._with_mark(val, mark), True, True, 0)
             extra.set_valign(Gtk.Align.CENTER)
             vrow.pack_end(extra, False, False, 0)

@@ -21,6 +21,7 @@ from plundergear import desk_widgets as dw  # noqa: E402
 from plundergear import settings  # noqa: E402
 from plundergear.deck_windows import DeckWindow, _label  # noqa: E402
 from plundergear.i18n import Raw, tr  # noqa: E402
+from plundergear.reflow import Cols  # noqa: E402
 
 # the place picker: a small screen, 3 x 3 (the middle is the screen itself)
 _GRID = [["top-left", "top", "top-right"], ["left", None, "right"], ["bottom-left", "bottom", "bottom-right"]]
@@ -127,7 +128,7 @@ class WidgetsView:
             self.chips.append((ch, b))
             flow.add(b)
         add.pack_start(flow, False, False, 0)
-        self.picks_box = Gtk.Box(spacing=16, homogeneous=True)
+        self.picks_box = Cols(2, spacing=16)          # under each other when narrow / big letters (user 12-14)
         add.pack_start(self.picks_box, False, False, 0)
 
         where = Gtk.Box(spacing=18)
@@ -179,9 +180,12 @@ class WidgetsView:
         card = ch[0]
         for c in self.picks_box.get_children():
             self.picks_box.remove(c)
+        self.picks_box.cells.clear()
         self.pick_btns, self.ticks = {}, {}
         for style in dw.STYLES:
-            self.picks_box.pack_start(self._pick_card(card, style), True, True, 0)
+            pick = self._pick_card(card, style)
+            pick.set_hexpand(True)
+            self.picks_box.add_cell(pick)
         self.picks_box.show_all()
         self._pick(self.style)
         # extras

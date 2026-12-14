@@ -997,6 +997,11 @@ class Installer:
             aliases.refresh()
         except Exception:                                  # noqa: BLE001 - the setting itself is done
             pass
+        try:
+            from plundergear import look
+            look.shells_follow()                           # PlunderOS' terminal welcome and prompt in fish too
+        except Exception:                                  # noqa: BLE001 - the setting itself is done
+            pass
         import pwd
         sh = pwd.getpwuid(os.getuid()).pw_shell
         os.environ["SHELL"] = sh

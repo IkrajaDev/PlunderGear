@@ -22,7 +22,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from plundergear.dialogs import no_wheel
 from plundergear import reflow
-from plundergear.reflow import Cols
+from plundergear.reflow import Cols, Flex
 from plundergear import drydock, i18n, sources, theme  # noqa: E402
 from plundergear.i18n import tr  # noqa: E402
 from plundergear.cargo_index import Entry, SourceRef  # noqa: E402
@@ -69,7 +69,7 @@ def _label(text, css="", wrap=False, xalign=0.0, lines=0):
     lbl = Gtk.Label(label=text, xalign=xalign)
     for c in css.split():
         lbl.get_style_context().add_class(c)
-    if wrap:
+    if wrap or "hero-title" in css.split():       # a big title folds too: big letters, a narrow window (user 12-14)
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         if lines:
@@ -1342,6 +1342,12 @@ class DryDockPage:
         for row in rows[self.snap_page * PAGE_SNAPS:(self.snap_page + 1) * PAGE_SNAPS]:
             s = row.first
             r = _card("check-row")
+            # what it is | its date and buttons: under each other with big letters / a narrow window (user 12-14)
+            line = Flex(spacing=r.get_spacing(), folded_spacing=6)
+            left, right = Gtk.Box(spacing=r.get_spacing()), Gtk.Box(spacing=r.get_spacing())
+            line.pack_start(left, True, True, 0)
+            line.pack_start(right, False, False, 0)
+            r.pack_start(line, True, True, 0)
             tick = Gtk.CheckButton()
             tick.set_valign(Gtk.Align.CENTER)
             tick.set_active(all(n in self.snap_sel for n in row.numbers))
@@ -1349,15 +1355,15 @@ class DryDockPage:
             tick.connect("toggled", lambda b, row=row: (
                 (self.snap_sel.update if b.get_active() else self.snap_sel.difference_update)(row.numbers),
                 self._redraw()))
-            r.pack_start(tick, False, False, 0)
+            left.pack_start(tick, False, False, 0)
             num = _label(self._snap_no(s.number), "card-value-sm")
             num.set_tooltip_text(f"In the boot menu: snapshot {s.number} (after the change: {row.after.number})"
                                  if row.after else f"In the boot menu: snapshot {s.number}")
-            r.pack_start(num, False, False, 0)
+            left.pack_start(num, False, False, 0)
             if row.packages:
                 tag = _label("PACKAGES", "src-tag")
                 tag.set_valign(Gtk.Align.CENTER)
-                r.pack_start(tag, False, False, 0)
+                left.pack_start(tag, False, False, 0)
                 # snap-pac writes the packages of the run as the 'after' one's description
                 what = (row.after.description if row.after else (s.description if s.kind == "post" else ""))
                 text = (what or "a package change") + ("" if row.after or s.kind == "post" else "  (not finished)")
@@ -1365,29 +1371,29 @@ class DryDockPage:
                 text = s.description or "Snapshot"
             lbl = _label(text, "card-value-sm", lines=1)
             lbl.set_tooltip_text(text)
-            r.pack_start(lbl, True, True, 0)
+            left.pack_start(lbl, True, True, 0)
             for conf in s.parts:
                 sub = dict(st.parts).get(conf, "")
                 if sub:
                     tag = _label("+ HOME" if sub == "/home" else "+ " + sub.rsplit("/", 1)[-1].upper(), "src-tag")
                     tag.set_valign(Gtk.Align.CENTER)
                     tag.set_tooltip_text(f"{drydock.part_label(sub)} was saved too")
-                    r.pack_start(tag, False, False, 0)
-            r.pack_end(_button("Delete", "chip", cb=lambda row=row: self._delete_snapshot(row.first, row.numbers)),
-                       False, False, 0)
+                    left.pack_start(tag, False, False, 0)
+            right.pack_end(_button("Delete", "chip", cb=lambda row=row: self._delete_snapshot(row.first, row.numbers)),
+                           False, False, 0)
             if s.parts:
                 fb = _button("Files", "chip", cb=lambda s=s: self._browse_snapshot(s))
                 fb.set_tooltip_text("Look into it and copy back only the files you want")
-                r.pack_end(fb, False, False, 0)
+                right.pack_end(fb, False, False, 0)
             if restoring is not None and restoring.snapshot == s.number:
-                r.pack_end(_label("Restoring…", "app-state"), False, False, 0)
+                right.pack_end(_label("Restoring…", "app-state"), False, False, 0)
             elif restoring is None and not st.booted:
                 tip = "Back to how it was before this package change" if row.packages else None
                 rb = _button("Restore", "chip", cb=lambda s=s: self._restore(s.number, s))
                 if tip:
                     rb.set_tooltip_text(tip)
-                r.pack_end(rb, False, False, 0)
-            r.pack_end(_label(s.date, "card-note"), False, False, 0)
+                right.pack_end(rb, False, False, 0)
+            right.pack_end(_label(s.date, "card-note"), False, False, 0)
             self.body.pack_start(r, False, False, 0)
         if pages > 1:
             self.body.pack_start(pager(pages, self.snap_page, self._snap_to), False, False, 0)

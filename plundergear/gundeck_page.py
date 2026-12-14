@@ -37,7 +37,7 @@ def _label(text, css="", wrap=False, xalign=0.0, lines=0):
     lbl = Gtk.Label(label=text, xalign=xalign)
     for c in css.split():
         lbl.get_style_context().add_class(c)
-    if wrap:
+    if wrap or "hero-title" in css.split():       # a big title folds too: big letters, a narrow window (user 12-14)
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         if lines:
@@ -406,7 +406,7 @@ class GunDeckPage:
 
     def _hub_card(self, e: Entry) -> Gtk.Widget:
         """PlunderHub gets the big card: its cover picture, what it does, the buttons."""
-        card = Gtk.Box(spacing=24)
+        card = Flex(spacing=24, folded_spacing=0)      # narrow / big letters: the words under the picture
         card.get_style_context().add_class("card")
         card.get_style_context().add_class("hub-card")
         try:

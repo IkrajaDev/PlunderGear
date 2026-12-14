@@ -196,21 +196,86 @@ def terminal_action() -> Tuple[List[str], str]:
     return [svc, "_launch", name, name], name
 
 
-def ocr_language() -> str:
-    """tesseract languages: English + the system's own when its data is there."""
-    lang = (os.environ.get("LANG") or "en").split("_")[0].lower()
-    codes = {"hu": "hun", "de": "deu", "fr": "fra", "es": "spa", "it": "ita", "pl": "pol", "pt": "por",
-             "nl": "nld", "cs": "ces", "sk": "slk", "ro": "ron", "ru": "rus", "uk": "ukr", "sv": "swe",
-             "fi": "fin", "da": "dan", "nb": "nor", "tr": "tur", "el": "ell", "ja": "jpn", "zh": "chi_sim"}
-    return codes.get(lang, "")
+# tesseract's language codes and the languages' own names (Text from the screen; English is always read)
+OCR_NAMES = {
+    "ces": "Čeština", "dan": "Dansk", "deu": "Deutsch", "ell": "Ελληνικά", "spa": "Español", "fra": "Français",
+    "ita": "Italiano", "hun": "Magyar", "nld": "Nederlands", "nor": "Norsk", "pol": "Polski", "por": "Português",
+    "ron": "Română", "slk": "Slovenčina", "fin": "Suomi", "swe": "Svenska", "tur": "Türkçe", "rus": "Русский",
+    "ukr": "Українська", "jpn": "日本語", "chi_sim": "简体中文"}
+_OCR_LANG = {"hu": "hun", "de": "deu", "fr": "fra", "es": "spa", "it": "ita", "pl": "pol", "pt": "por", "nl": "nld",
+             "cs": "ces", "sk": "slk", "ro": "ron", "ru": "rus", "uk": "ukr", "sv": "swe", "fi": "fin", "da": "dan",
+             "nb": "nor", "nn": "nor", "no": "nor", "tr": "tur", "el": "ell", "ja": "jpn", "zh": "chi_sim"}
+_OCR_KEYS = {"hu": "hun", "de": "deu", "at": "deu", "fr": "fra", "es": "spa", "latam": "spa", "it": "ita", "pl": "pol",
+             "pt": "por", "br": "por", "nl": "nld", "cz": "ces", "sk": "slk", "ro": "ron", "ru": "rus", "ua": "ukr",
+             "se": "swe", "fi": "fin", "dk": "dan", "no": "nor", "tr": "tur", "gr": "ell", "jp": "jpn",
+             "cn": "chi_sim"}
+OCR_LANG_FILE = OCR_SCRIPT.parent / "ocr-langs"          # what ocr.sh reads: "hun+deu"
+
+
+def _ocr_guess() -> List[str]:
+    """The languages this user writes in: PlunderGear's and the system's language, the formats (an English system
+    with Hungarian dates: user 12-14, the accents were lost) and the keyboard layouts. At most 3."""
+    import re
+    from plundergear import settings
+
+    def text(p):
+        try:
+            return Path(p).read_text(errors="replace")
+        except OSError:
+            return ""
+    langs = [str(settings.get("language") or ""), os.environ.get("LC_ALL", ""), os.environ.get("LANG", "")]
+    langs += os.environ.get("LANGUAGE", "").split(":")
+    for ln in text(CONFIG / "plasma-localerc").splitlines():          # KDE's Region and language
+        k, eq, v = ln.partition("=")
+        if eq and (k.startswith("LC_") or k in ("LANG", "LANGUAGE")):
+            langs += v.split(":")
+    langs += [v for k, v in sorted(os.environ.items()) if k.startswith("LC_")]
+    found = [_OCR_LANG.get(re.split(r"[_.@-]", x.strip().lower())[0], "") for x in langs]
+    keys = []
+    m = re.search(r"^LayoutList=(.*)$", text(CONFIG / "kxkbrc"), re.M)
+    if m:
+        keys += m.group(1).split(",")
+    m = re.search(r'"XkbLayout"\s+"([^"]*)"', text("/etc/X11/xorg.conf.d/00-keyboard.conf"))
+    if m:
+        keys += m.group(1).split(",")
+    found += [_OCR_KEYS.get(k.strip().lower(), "") for k in keys]
+    return list(dict.fromkeys(x for x in found if x))[:3]
+
+
+def ocr_languages() -> List[str]:
+    """tesseract languages besides English: the ones picked (the gear on the tile), else the ones guessed."""
+    from plundergear import settings
+    picked = settings.get("ocr_langs")
+    if isinstance(picked, list):
+        return [x for x in picked if x in OCR_NAMES]
+    return _ocr_guess()
+
+
+def set_ocr_languages(langs: List[str]) -> None:
+    from plundergear import settings
+    settings.set("ocr_langs", list(langs))
+    if OCR_SCRIPT.exists():
+        _write_ocr_langs()
+
+
+def _write_ocr_langs() -> None:
+    text = "+".join(ocr_languages()) + "\n"
+    try:
+        if not OCR_LANG_FILE.exists() or OCR_LANG_FILE.read_text() != text:
+            OCR_LANG_FILE.write_text(text)
+    except OSError:
+        pass
 
 
 def ocr_packages() -> List[str]:
-    pk = ["tesseract", "tesseract-data-eng", "imagemagick", "libnotify", "spectacle"]
-    own = ocr_language()
-    if own:
-        pk.append(f"tesseract-data-{own}")
-    return pk
+    return ["tesseract", "tesseract-data-eng", "imagemagick", "libnotify", "spectacle"] + \
+        [f"tesseract-data-{x}" for x in ocr_languages()]
+
+
+def ocr_missing_names() -> str:
+    """The languages whose data isn't installed ("Magyar, Deutsch"), '' = all in."""
+    lack = set(missing([f"tesseract-data-{x}" for x in ocr_languages()]))
+    return ", ".join(OCR_NAMES[x] for x in ocr_languages() if f"tesseract-data-{x}" in lack)
 
 
 def missing(packages: List[str]) -> List[str]:
@@ -495,6 +560,7 @@ def refresh_ocr_files():
             OCR_SCRIPT.chmod(0o755)
         except OSError:
             pass
+        _write_ocr_langs()
 
 
 def _ocr_desktop_text(combo: int) -> str:
@@ -514,6 +580,7 @@ def prepare_ocr(combo: int = 0) -> str:
     shutil.copy2(OCR_SRC, OCR_SCRIPT)
     OCR_SCRIPT.chmod(0o755)
     shutil.copy2(OCR_SRC.parent / "ocr_pick.py", OCR_SCRIPT.parent / "ocr_pick.py")
+    _write_ocr_langs()
     OCR_DESKTOP.parent.mkdir(parents=True, exist_ok=True)
     OCR_DESKTOP.write_text(_ocr_desktop_text(combo or META | SHIFT | ord("T")))
     subprocess.run(["kbuildsycoca6"], capture_output=True)

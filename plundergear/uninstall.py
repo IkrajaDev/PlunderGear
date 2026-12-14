@@ -12,7 +12,7 @@ Always (they start PlunderGear, so they would break without it):
 Chosen in the window:
   - the PlunderOS look off (each part the way its own switch turns it off; the system parts with one password)
   - PlunderGear's settings deleted (~/.config, ~/.local/share, ~/.cache /plundergear) - kept, a later install
-    finds them again
+    finds them again; deleted: the microphone noise filter goes first (its file is in there)
 Stays: programs it installed, tweaks, snapshots, drives set up - they work without PlunderGear (System >
 Tweaks turns a tweak off first, for whoever wants that).
 Last: `pkexec pacman -R plundergear` when the package is in; a copy run from its source folder only quits."""
@@ -174,10 +174,25 @@ def run(look_off: bool, wipe: bool, say: Callable[[str], None]) -> str:
     _aliases(say)
     _start_entries(say)
     if wipe:
+        _noise_filter_off(say)
         say("Deleting PlunderGear's settings…")
         for d in SETTINGS_DIRS:
             shutil.rmtree(d, ignore_errors=True)
     return ""
+
+
+def _noise_filter_off(say):
+    """The microphone noise filter reads its file from ~/.local/share/plundergear: with the settings deleted it would
+    fail at the next login and leave no microphone - so it goes first, the real microphone the default again.
+    Kept settings keep it running without PlunderGear (it is PipeWire's own)."""
+    try:
+        from plundergear import microphone
+        st = microphone.state()
+        if st.filter == "ours":
+            say("Turning the microphone noise filter off…")
+            microphone.filter_off(st.filter_mic)
+    except Exception:
+        pass
 
 
 def remove_package(say) -> str:

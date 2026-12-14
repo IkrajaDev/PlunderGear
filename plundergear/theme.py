@@ -761,15 +761,13 @@ def _nobreak(lbl, *_a) -> None:
         lbl.set_property("label", fixed)        # not set_label: the label keeps its own English (i18n.switch)
 
 
+BASE_PT = 10.0                   # every size below is drawn for a 10 pt system font (KDE's own default)
+
+
 def brand_px() -> float:
     """The sidebar name's size exactly as PlunderHub draws its own (user 12-03: logo, name and BETA must look
     the same): PlunderHub's text is the system font at its default 'Large' (145 %), the name 120 % of that."""
-    pt = 10.0
-    try:
-        pt = float(Gtk.Settings.get_default().get_property("gtk-font-name").strip().rsplit(" ", 1)[-1])
-    except Exception:
-        pass
-    return pt * 96 / 72 * 1.45 * 1.2
+    return BASE_PT * 96 / 72 * 1.45 * 1.2
 
 
 def _quiet_hidden_spinners() -> None:
@@ -829,31 +827,71 @@ def stat_caption(lbl: Gtk.Label) -> Gtk.Label:
     return lbl
 
 
+def system_scale() -> int:
+    """The Text size that goes with the desktop's own font size: 10 pt = 100 %, the nearest step above that."""
+    gs = Gtk.Settings.get_default()
+    if gs is None:
+        return 100
+    pt = BASE_PT
+    try:
+        pt = float((gs.get_property("gtk-font-name") or "").strip().rsplit(" ", 1)[-1])
+    except ValueError:
+        pass                                            # a font name without a size
+    dpi = gs.get_property("gtk-xft-dpi") / 1024         # bigger too with a text scaling factor; -1: not known
+    if dpi <= 0:
+        dpi = 96.0
+    narrow = False
+    try:
+        mon = Gdk.Display.get_default().get_primary_monitor() or Gdk.Display.get_default().get_monitor(0)
+        factor = mon.get_scale_factor()
+        if factor > 1 and dpi >= 96 * factor:           # X11: the screen's scale is in the DPI too
+            dpi /= factor
+        narrow = mon.get_workarea().width < 1000        # the window's least width at 150 % is ~900 px
+    except (AttributeError, TypeError):
+        pass
+    want = pt / BASE_PT * dpi / 96 * 100
+    if want < 115:                                      # 9-11 pt: the usual defaults, drawn as designed
+        return 100
+    steps = [p for p, _n in TEXT_SCALES if 100 <= p <= (120 if narrow else 150)]
+    return min(steps, key=lambda p: abs(p - want))
+
+
 def text_scale() -> int:
+    """The size picked in Settings; until one is picked, what the desktop's font size asks for."""
     import os
     from plundergear import settings
-    v = int(os.environ.get("PLUNDERGEAR_TEXT_SCALE") or settings.get("text_scale", 100))   # env: dev aid
-    return v if v in [p for p, _n in TEXT_SCALES] else 100
+    v = int(os.environ.get("PLUNDERGEAR_TEXT_SCALE") or settings.get("text_scale") or 0)   # env: dev aid
+    return v if v in [p for p, _n in TEXT_SCALES] else system_scale()
 
 
 def _css_text(scale: int) -> str:
     css = CSS.format(font=FONT_FAMILY, spinner_svg=SPINNER_SVG.as_uri(), brand_px=f"{brand_px():.2f}", pill_px=f"{brand_px() / 1.2 * 0.66:.2f}", **P)
-    if scale == 100:
-        return css
     f = scale / 100.0
-    css = re.sub(r"font-size:\s*([0-9.]+)px", lambda m: f"font-size: {float(m.group(1)) * f:.2f}px", css)
-    pt = 10.0
-    try:
-        pt = float(Gtk.Settings.get_default().get_property("gtk-font-name").strip().rsplit(" ", 1)[-1])
-    except Exception:
-        pass
-    # text with no size of its own (the system font's) grows the same
-    return css + "\nwindow, .background, menu, menuitem, tooltip {{ font-size: {:.2f}px; }}\n".format(pt * 96 / 72 * f)
+    if scale != 100:
+        css = re.sub(r"font-size:\s*([0-9.]+)px", lambda m: f"font-size: {float(m.group(1)) * f:.2f}px", css)
+    # text with no size of its own: never the system font's size as it is - on a desktop with big letters it was
+    # huge next to the sizes above, and Text size made it bigger once more (user 12-14). One factor for all.
+    return css + "\nwindow, .background, menu, menuitem, tooltip {{ font-size: {:.2f}px; }}\n".format(
+        BASE_PT * 96 / 72 * f)
+
+
+_scale_now = 0
+
+
+def text_scale_now() -> int:
+    """The text size in use, for texts drawn by hand (no settings file read in draw code)."""
+    return _scale_now or 100
+
+
+def _system_font_changed(*_a) -> None:
+    if text_scale() != _scale_now:
+        set_text_scale(text_scale())
 
 
 def set_text_scale(scale: int) -> None:
     """A new text size at once (the CSS swapped; every window lays itself out again)."""
-    global _provider
+    global _provider, _scale_now
+    _scale_now = scale
     screen = Gdk.Screen.get_default()
     provider = Gtk.CssProvider()
     provider.load_from_data(_css_text(scale).encode())
@@ -864,12 +902,7 @@ def set_text_scale(scale: int) -> None:
 
 
 def load_css() -> None:
-    provider = Gtk.CssProvider()
-    provider.load_from_data(_css_text(text_scale()).encode())
-    Gtk.StyleContext.add_provider_for_screen(
-        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    global _provider
-    _provider = provider
+    set_text_scale(text_scale())
     # only at realize: a "parent-set" hook got labels still being built inside GTK (a dialog's buttons) and
     # crashed every Gtk.Dialog / file chooser (user 12-02: Reinstall's "Pick the file..." closed the app)
     GObject.add_emission_hook(Gtk.Label, "realize", _space_letters)
@@ -877,3 +910,5 @@ def load_css() -> None:
     settings = Gtk.Settings.get_default()
     if settings is not None:
         settings.set_property("gtk-application-prefer-dark-theme", True)
+        for prop in ("gtk-font-name", "gtk-xft-dpi"):       # the desktop's font size changed while we run
+            settings.connect("notify::" + prop, _system_font_changed)

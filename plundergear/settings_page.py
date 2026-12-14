@@ -178,7 +178,8 @@ class SettingsPage:
             shown(i)
             pct = scales[i]
             if pct != theme.text_scale():
-                settings.set("text_scale", pct)
+                # the desktop's own size picked: follow it from now on, also when it changes there
+                settings.set("text_scale", None if pct == theme.system_scale() else pct)
                 theme.set_text_scale(pct)
         shown(scales.index(cur))
         scale.connect("value-changed", changed)

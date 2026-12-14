@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PlunderGear: text from the screen. A still of the screen comes up dimmed; drag over the text and let go:
 # its text is on the clipboard at once, and a notification shows it.
-# Reading: tesseract (English + the system's language when its data is installed).
+# Reading: tesseract (the user's languages + English).
 here="$(cd "$(dirname "$0")" && pwd)"
 # a text in the language picked in PlunderGear (it writes widget-texts.json for the panel buttons; none = English)
 tr_() {
@@ -18,16 +18,15 @@ spectacle -m -b -n -o "$shot" 2>/dev/null        # the monitor under the pointer
 python3 "$here/ocr_pick.py" "$shot" "$img" || exit 0
 [ -s "$img" ] || exit 0
 
-langs=eng
-own="${PLUNDERGEAR_OCR_LANG:-}"
-if [ -z "$own" ]; then
-    case "${LANG%%_*}" in
-        hu) own=hun;; de) own=deu;; fr) own=fra;; es) own=spa;; it) own=ita;; pl) own=pol;; pt) own=por;;
-        nl) own=nld;; cs) own=ces;; sk) own=slk;; ro) own=ron;; ru) own=rus;; uk) own=ukr;; sv) own=swe;;
-        fi) own=fin;; da) own=dan;; nb) own=nor;; tr) own=tur;; el) own=ell;; ja) own=jpn;; zh) own=chi_sim;;
-    esac
-fi
-if [ -n "$own" ] && tesseract --list-langs 2>/dev/null | grep -qx "$own"; then langs="$own+eng"; fi
+# the languages besides English: PlunderGear writes them next to this script (its gear on the tile); a language
+# whose data isn't installed is left out. The own ones first: with English first the accents suffer.
+own="${PLUNDERGEAR_OCR_LANG:-$(cat "$here/ocr-langs" 2>/dev/null)}"
+have=$(tesseract --list-langs 2>/dev/null)
+langs=""
+for l in ${own//+/ }; do
+    printf '%s\n' "$have" | grep -qx -- "$l" && langs="$langs$l+"
+done
+langs="${langs}eng"
 
 # 3x bigger + grey: small letters read much better
 text=$(magick "$img" -resize 300% -colorspace Gray png:- | tesseract stdin stdout -l "$langs" --psm 6 2>/dev/null)

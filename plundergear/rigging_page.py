@@ -57,7 +57,7 @@ def _label(text, css="", wrap=False, xalign=0.0):
     lbl = Gtk.Label(label=text, xalign=xalign)
     for c in css.split():
         lbl.get_style_context().add_class(c)
-    if wrap:
+    if wrap or "hero-title" in css.split():       # a big title folds too: big letters, a narrow window (user 12-14)
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
     return lbl
@@ -1035,7 +1035,7 @@ class RiggingPage:
         t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         t.pack_start(_kde_title("Shortcuts", "Only on KDE Plasma"),
                      False, False, 0)
-        t.pack_start(_label("Each works as soon as it is on. Click its keys to change them.", "card-note"),
+        t.pack_start(_label("Each works as soon as it is on. Click its keys to change them.", "card-note", wrap=True),
                      False, False, 0)
         hrow = Gtk.Box(spacing=12)
         hrow.pack_start(t, True, True, 0)
@@ -1157,6 +1157,35 @@ class RiggingPage:
             gear.set_tooltip_text("Ask first, or act right away")
             gear.connect("clicked", lambda *_: GLib.idle_add(lambda: self._power_settings(sc) and False))
             foot.pack_end(gear, False, False, 0)
+        if sc.key == "ocr" and tray_mod.on_kde():                # user 12-14: accented letters need their language
+            gear = Gtk.Button()
+            cog = Gtk.DrawingArea()
+            cog.set_size_request(18, 18)
+            cog.connect("draw", _draw_gear)
+            gear.add(cog)
+            gear.get_style_context().add_class("chip")
+            gear.get_style_context().add_class("rig-small")
+            gear.set_valign(Gtk.Align.CENTER)
+            gear.set_tooltip_text("Languages it reads")
+            gear.connect("clicked", lambda *_: GLib.idle_add(lambda: self._ocr_settings(sc) and False))
+            foot.pack_end(gear, False, False, 0)
+            lack = sk.ocr_missing_names() if on else ""
+            if lack:                             # its own line: several languages would widen the tile
+                add = Gtk.Button()
+                add.get_style_context().add_class("chip")
+                add.get_style_context().add_class("rig-small")
+                words = _label(i18n.Raw(i18n.tr("Add {names}").format(names=lack)), wrap=True)
+                words.set_max_width_chars(24)
+                words.set_xalign(0.5)
+                add.add(words)
+                add.set_halign(Gtk.Align.START)
+                add.set_tooltip_text("Its letters aren't read yet: installs the language data")
+                add.connect("clicked", lambda *_: GLib.idle_add(
+                    lambda: self._shortcut_set(sc, cur or sc.combo) and False))
+                rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                rows.pack_start(foot, False, False, 0)
+                rows.pack_start(add, False, False, 0)
+                foot = rows
         if not tray_mod.on_kde():                # user 12-01: KDE only - nothing to switch on elsewhere
             sw.set_sensitive(False)
             keys.set_sensitive(False)
@@ -1294,6 +1323,34 @@ class RiggingPage:
             sk.set_power_mode(sc.key, ("ask", "now")[i])
             self.show_tab("shortcuts")
 
+    def _ocr_settings(self, sc):
+        """The gear on Text from the screen (user 12-14): the languages it reads besides English."""
+        from plundergear import dialogs
+        from plundergear import shortcuts as sk
+        now = sk.ocr_languages()
+        grid = reflow.Cols(3, spacing=10)
+        checks = []
+        for code, name in sk.OCR_NAMES.items():
+            cb = Gtk.CheckButton(label=i18n.Raw(name))
+            cb.set_active(code in now)
+            cb.set_hexpand(True)
+            grid.add_cell(cb)
+            checks.append((cb, code))
+        ok, _i = dialogs.ask(self.widget.get_toplevel(), None, "Languages it reads",
+                             "English is always read. Tick the ones you copy text in - only those, it reads better "
+                             "that way.", ok="Save", field=grid)
+        if not ok:
+            return
+        picked = [code for cb, code in checks if cb.get_active()]
+        # the ones it had keep their order (the first counts most)
+        sk.set_ocr_languages([c for c in now if c in picked] + [c for c in picked if c not in now])
+        sc = next((x for x in sk.offered() if x.key == "ocr"), sc)
+        cur = sk.ours(sc)
+        if cur is not None and sk.missing(sc.needs):
+            self._shortcut_set(sc, cur)                  # asks, then installs the new ones' data
+        elif self.tab == "shortcuts":
+            self.show_tab("shortcuts")
+
     def _shortcut_switch(self, sc, want: bool):
         from plundergear import shortcuts as sk
         if want == (sk.ours(sc) is not None):
@@ -1313,8 +1370,11 @@ class RiggingPage:
         from plundergear import dialogs
         top = self.widget.get_toplevel()
         names = ", ".join(sc.title for sc in scs)
-        ok, _i = dialogs.ask(top, None, "PlunderHub isn't installed",
-                             f"Install it? “{names}” goes on when it is in.", ok="Install", cancel="Not now")
+        # user 12-14: it came in unnoticed after "Switch all on" - its question followed the one before at the same
+        # place, with Install under the pointer and the Enter key: now the no is the default, the yes says its name
+        ok, _i = dialogs.ask(top, None, "Install PlunderHub?",
+                             f"“{names}” needs it, and it isn't on this computer. Your other shortcuts work "
+                             "without it.", ok="Install PlunderHub", cancel="Not now", careful=True)
         e = None
         if ok:
             ix = getattr(self.cargo, "index", None) if self.cargo is not None else None
@@ -2186,7 +2246,7 @@ class RiggingPage:
             bar.get_style_context().add_class("snap-selbar")
             off, on = [t.id for t in picked if not t.on], [t.id for t in picked if t.on]
             bar.pack_start(_label(f"{len(picked)} selected" if picked else "Tick what you want to change",
-                                  "card-value-sm"), False, False, 4)
+                                  "card-value-sm", wrap=True), False, False, 4)
             bar.pack_start(_button("Select all", "chip", sensitive=len(picked) < len(can),
                                    cb=lambda: self._tw_pick({t.id for t in can})), False, False, 0)
             bar.pack_start(_button("Clear selection", "chip", sensitive=bool(picked),

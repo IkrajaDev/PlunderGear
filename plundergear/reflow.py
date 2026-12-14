@@ -22,8 +22,10 @@ def _shown(widget) -> List[Gtk.Widget]:
 
 
 class Flex(Gtk.Box):
-    def __init__(self, spacing: int = 0, folded_spacing: Optional[int] = None):
+    def __init__(self, spacing: int = 0, folded_spacing: Optional[int] = None, whole: bool = False):
+        """whole: folds as soon as a text would be cut (…), not only when the least widths don't fit."""
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=spacing)
+        self._whole = int(whole)
         self._wide_spacing = spacing
         self._folded_spacing = spacing if folded_spacing is None else folded_spacing
         self._idle = 0
@@ -35,7 +37,7 @@ class Flex(Gtk.Box):
 
     def _wide_min(self) -> int:
         kids = _shown(self)
-        return sum(c.get_preferred_width()[0] for c in kids) + self._wide_spacing * max(0, len(kids) - 1)
+        return sum(c.get_preferred_width()[self._whole] for c in kids) + self._wide_spacing * max(0, len(kids) - 1)
 
     def do_get_preferred_width(self):
         kids = _shown(self)

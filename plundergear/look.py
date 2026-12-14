@@ -1803,6 +1803,61 @@ def _ff_runs_already(text: str) -> bool:
     return any(re.search(r"\bfastfetch\b", l) for l in text.splitlines() if not l.strip().startswith("#"))
 
 
+def _shells() -> List[str]:
+    """The shells on this computer (zsh: its settings file counts too)."""
+    return ["bash"] + (["zsh"] if (HOME / ".zshrc").exists() or shutil.which("zsh") else []) + \
+        (["fish"] if shutil.which("fish") else [])
+
+
+def _new_shells(part: str, again: bool = False) -> List[str]:
+    """The shells `part` ("fastfetch" / "prompt") wasn't set up for yet, noted as done now (again: all of them).
+    A line the user took out of a shell's file later stays out: only a shell that wasn't there before counts."""
+    st = load_state()
+    had = (st.get("shells") or {}).get(part)
+    if had is None:                   # switched on before this was noted (0.1.1): what carries our lines is done
+        had = ["bash", "zsh"] + (["fish"] if (FF_FISH if part == "fastfetch" else SS_FISH).exists() else [])
+    now = _shells()
+    new = now if again else [x for x in now if x not in had]
+    done = sorted(set(now if again else had + new))
+    if (st.get("shells") or {}).get(part) != done:
+        st.setdefault("shells", {})[part] = done
+        save_state(st)
+    return new
+
+
+def shells_follow() -> None:
+    """A shell installed after PlunderOS was switched on (Tweaks > fish; user 12-14: no Terminal welcome until it
+    was switched off and on) gets the welcome and the prompt too, when they are on."""
+    if fastfetch_on():
+        _ff_shells(_new_shells("fastfetch"))
+    if prompt_on():
+        _ss_shells(_new_shells("prompt"))
+
+
+def _ff_shells(shells: List[str]) -> None:
+    # the shells: a terminal opens with it (only where it doesn't run already)
+    line = "[[ $- == *i* ]] && command -v fastfetch >/dev/null && fastfetch"
+    for rc in FF_RCS:
+        if rc.name.strip(".").removesuffix("rc") not in shells:
+            continue
+        text = _read(rc) if rc.exists() else ""
+        if FF_MARK in text or _ff_runs_already(text):
+            continue
+        block = f"{FF_MARK}\n{line}\n{FF_END}\n"
+        if "p10k-instant-prompt" in text:      # Powerlevel10k warns about output after its instant prompt
+            rc.write_text(block + text)
+        else:
+            rc.write_text(text + ("" if not text or text.endswith("\n") else "\n") + block)
+    if "fish" in shells:
+        fish_conf = _read(CONFIG / "fish" / "config.fish")
+        if not _ff_runs_already(fish_conf):
+            FF_FISH.parent.mkdir(parents=True, exist_ok=True)
+            FF_FISH.write_text("# PlunderGear (PlunderOS > Terminal welcome): fastfetch when a terminal opens\n"
+                               "if status is-interactive; and command -q fastfetch\n"
+                               "    function fish_greeting; fastfetch; end\n"
+                               "end\n")
+
+
 def fastfetch_set(on: bool) -> str:
     st = load_state()
     if on:
@@ -1826,29 +1881,10 @@ def fastfetch_set(on: bool) -> str:
                         "padding": {"top": 1, "left": 2, "right": 4}}
         FF_CONF.parent.mkdir(parents=True, exist_ok=True)
         FF_CONF.write_text(json.dumps(conf, indent=4) + "\n")
-        # the shells: a terminal opens with it (only where it doesn't run already)
-        line = "[[ $- == *i* ]] && command -v fastfetch >/dev/null && fastfetch"
-        for rc in FF_RCS:
-            if rc.name == ".zshrc" and not (rc.exists() or shutil.which("zsh")):
-                continue
-            text = _read(rc) if rc.exists() else ""
-            if FF_MARK in text or _ff_runs_already(text):
-                continue
-            block = f"{FF_MARK}\n{line}\n{FF_END}\n"
-            if "p10k-instant-prompt" in text:      # Powerlevel10k warns about output after its instant prompt
-                rc.write_text(block + text)
-            else:
-                rc.write_text(text + ("" if not text or text.endswith("\n") else "\n") + block)
-        if shutil.which("fish"):
-            fish_conf = _read(CONFIG / "fish" / "config.fish")
-            if not _ff_runs_already(fish_conf):
-                FF_FISH.parent.mkdir(parents=True, exist_ok=True)
-                FF_FISH.write_text("# PlunderGear (PlunderOS > Terminal welcome): fastfetch when a terminal opens\n"
-                                   "if status is-interactive; and command -q fastfetch\n"
-                                   "    function fish_greeting; fastfetch; end\n"
-                                   "end\n")
+        _ff_shells(_new_shells("fastfetch", again=True))
         return ""
     keep = st.pop("fastfetch", None)
+    (st.get("shells") or {}).pop("fastfetch", None)
     if keep is not None:
         if keep.get("conf") is None:
             FF_CONF.unlink(missing_ok=True)
@@ -1956,6 +1992,26 @@ def _ss_inits_already(text: str) -> bool:
     return any("starship init" in l for l in text.splitlines() if not l.strip().startswith("#"))
 
 
+def _ss_shells(shells: List[str]) -> None:
+    for sh, rc in (("bash", HOME / ".bashrc"), ("zsh", HOME / ".zshrc")):
+        if sh not in shells:
+            continue
+        text = _read(rc) if rc.exists() else ""
+        if SS_BEGIN in text or _ss_inits_already(text):
+            continue
+        block = (f"{SS_BEGIN}\n[[ $- == *i* ]] && command -v starship >/dev/null && "
+                 f"eval \"$(starship init {sh})\"\n{SS_END}\n")
+        rc.write_text(text + ("" if not text or text.endswith("\n") else "\n") + block)   # last: wins
+    if "fish" in shells and not _ss_inits_already(_read(CONFIG / "fish" / "config.fish")):
+        SS_FISH.parent.mkdir(parents=True, exist_ok=True)
+        # conf.d runs in name order: 'plundergear-...' after '_pure_...'-style prompt setups, and the prompt
+        # function made here wins over one only waiting in functions/
+        SS_FISH.write_text("# PlunderGear (PlunderOS > Mint prompt): Starship in mint\n"
+                           "if status is-interactive; and command -q starship\n"
+                           "    starship init fish | source\n"
+                           "end\n")
+
+
 def prompt_set(on: bool) -> str:
     """Starship in mint for bash, zsh and fish: the folder, the git branch, how long a command took, a mint
     arrow (red after a failed command). The user's own starship.toml is kept and comes back when off."""
@@ -1966,25 +2022,10 @@ def prompt_set(on: bool) -> str:
             save_state(st)
         SS_CONF.parent.mkdir(parents=True, exist_ok=True)
         SS_CONF.write_text(SS_TEXT)
-        for sh, rc in (("bash", HOME / ".bashrc"), ("zsh", HOME / ".zshrc")):
-            if sh == "zsh" and not (rc.exists() or shutil.which("zsh")):
-                continue
-            text = _read(rc) if rc.exists() else ""
-            if SS_BEGIN in text or _ss_inits_already(text):
-                continue
-            block = (f"{SS_BEGIN}\n[[ $- == *i* ]] && command -v starship >/dev/null && "
-                     f"eval \"$(starship init {sh})\"\n{SS_END}\n")
-            rc.write_text(text + ("" if not text or text.endswith("\n") else "\n") + block)   # last: wins
-        if shutil.which("fish") and not _ss_inits_already(_read(CONFIG / "fish" / "config.fish")):
-            SS_FISH.parent.mkdir(parents=True, exist_ok=True)
-            # conf.d runs in name order: 'plundergear-...' after '_pure_...'-style prompt setups, and the prompt
-            # function made here wins over one only waiting in functions/
-            SS_FISH.write_text("# PlunderGear (PlunderOS > Mint prompt): Starship in mint\n"
-                               "if status is-interactive; and command -q starship\n"
-                               "    starship init fish | source\n"
-                               "end\n")
+        _ss_shells(_new_shells("prompt", again=True))
         return ""
     keep = st.pop("prompt", None)
+    (st.get("shells") or {}).pop("prompt", None)
     if keep is not None:
         if keep.get("conf") is None:
             SS_CONF.unlink(missing_ok=True)
@@ -2293,6 +2334,10 @@ def on_start():
     try:                                            # a newer wheel in PlunderGear (user 12-04: rounder) replaces the copy
         if fastfetch_on() and FF_LOGO_SRC.is_file() and _read(FF_LOGO) != _read(FF_LOGO_SRC):
             shutil.copyfile(FF_LOGO_SRC, FF_LOGO)
+    except OSError:
+        pass
+    try:
+        shells_follow()                             # a shell installed outside PlunderGear
     except OSError:
         pass
     if terminals_on():

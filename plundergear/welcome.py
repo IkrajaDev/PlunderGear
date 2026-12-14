@@ -176,7 +176,7 @@ class Welcome:
         body.get_style_context().add_class("welcome-card")
         self.width = dialogs.screen_width(WIDTH, win, 40)     # narrower on a small screen (user 12-10)
         body.set_size_request(self.width, -1)
-        d.get_content_area().pack_start(dialogs.fit_screen(body, win, 40, 40), True, True, 0)
+        d.get_content_area().pack_start(body, True, True, 0)
         self.pic_w, self.pic_h = self._picture_size()
 
         self.stack = Gtk.Stack()
@@ -188,8 +188,12 @@ class Welcome:
         for i, p in enumerate(pages):
             self.stack.add_named(p, str(i))
         self.n = len(pages)
-        body.pack_start(self.stack, True, True, 0)
-        body.pack_start(self._footer(), False, False, 0)
+        # only the pages scroll on a low screen: the buttons stay in view, and the one with the keyboard doesn't
+        # pull the page down (the logo was cut at the top, VM 12-14)
+        footer = self._footer()
+        rest = footer.get_preferred_height()[1] + 100        # the card's own edges + a little air around the window
+        body.pack_start(dialogs.fit_screen(self.stack, win, 104, rest), True, True, 0)
+        body.pack_start(footer, False, False, 0)
         self.i = 0
 
     def _picture_size(self):

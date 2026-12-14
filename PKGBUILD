@@ -1,9 +1,9 @@
 # Maintainer: Ikraja
 pkgname=plundergear
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 # the upstream git tag, spelled out next to pkgver (PlunderGearTools/make_release_asset.sh checks both)
-_tag="v0.1.1"
+_tag="v0.1.2"
 pkgdesc="PlunderGear (Beta) - setup and upkeep for Arch-family Linux with KDE Plasma"
 arch=('any')
 url="https://github.com/IkrajaDev/PlunderGear"
