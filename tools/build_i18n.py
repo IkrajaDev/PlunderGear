@@ -58,7 +58,7 @@ EXTRA_KEYS = ["of {0}", "{gone} removed", "before updates", "after updates", "be
               "community-made packages", "{u} waiting", "{0} h", "{0} h ({1} y)", "{0} picks", "{0} more", "{n} from {0}", "{0} from {1}", "{votes} vote{0}", "{0} installed", "{cpu_threads} threads",
               "installed", "through {net_name}", "{0} times", "{name} mirrors", "{new_n} new", "{nsel} selected",
               "{0} selected", "{u} update{0}", "Module {0}", "unallocated", "data lost", "moved", "desktop", "desktops", "stays",
-              "yesterday", "never",
+              "yesterday", "never", "yours", "{0} of {n}", "{n} programs",
               "No text found there.", "Copied to the clipboard",          # ocr.sh
               "{name} closed", "every hour", "every minute", "every {n} hours", "every {n} minutes",
               "Unmounting", "Mounting", "Locking", "Unlocking", "Mounted:", "Health problem", "no partition table",

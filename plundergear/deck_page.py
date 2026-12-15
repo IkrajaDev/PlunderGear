@@ -561,7 +561,8 @@ class DeckPage:
         self.widget.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)   # never wider than the screen (user 12-10: big scale)
         self.widget.set_overlay_scrolling(False)
         self.widget.add(self.content)
-        self.widget.connect("map", lambda *_: (self._start(), self._measure_clean(), self._remark()))
+        self.widget.connect("map", lambda *_: (self._start(), self._measure_clean(), self._remark(),
+                                               self._reload_if_stale()))
         self.widget.connect("unmap", lambda *_: self._stop())
         self.sampler: Optional[monitor.Sampler] = None
         self.procs = monitor.TopProcs()
@@ -589,7 +590,24 @@ class DeckPage:
         self.refresh_btn.set_sensitive(False)
         self._read()
 
+    STALE_AFTER = 10 * 60          # back on Deck after this long: the cards read again (drives, news, Proton...)
+
+    def job_done(self, _job=None):
+        """One of our own jobs ended (an install, a fix, Tweaks, an update...): the cards read again - at once when
+        Deck is on screen, else the next time it is (user 12-15: they kept saying "missing" until Refresh)."""
+        self._stale = True
+        if self.widget.get_mapped():
+            self._reload_if_stale()
+
+    def _reload_if_stale(self):
+        old = time.monotonic() - getattr(self, "_read_at", time.monotonic()) > self.STALE_AFTER
+        if (getattr(self, "_stale", False) or old) and self.info is not None and self.refresh_btn.get_sensitive():
+            self._stale = False
+            self.quiet_reload()
+
     def _read(self):
+        self._stale = False                      # what this read sees is new enough
+
         def work():
             info = sysinfo.detect()
             try:
@@ -850,9 +868,15 @@ class DeckPage:
                 cards["proton"] = ("media-playback-start-symbolic", "PROTON", "Not installed",
                                    "Only needed for Windows games", None, "gaming", "proton")
             else:
-                old = [(n, a, z) for n, a, z in pr.have if a != z]
-                cards["proton"] = ("media-playback-start-symbolic", "PROTON", Raw(pr.have[0][1]),
-                                   Raw(tr("Newer: {tag}").format(tag=old[0][2])) if old else "The newest",
+                from plundergear.proton_store import _tag_key
+                # only a really newer one (one taken over from PlunderHub can be ahead of our list)
+                old = [(n, a, z) for n, a, z in pr.have if _tag_key(z) > _tag_key(a)]
+                shown = old[0] if old else pr.have[0]      # the one that has an update, if any (user 12-15)
+                # an update says so in the big line (status cards are small: their note isn't shown)
+                cards["proton"] = ("media-playback-start-symbolic", "PROTON",
+                                   Raw(tr("Newer: {tag}").format(tag=old[0][2].replace("-", "\u2011")))     # the tag never
+                                   if old else Raw(shown[1]),                                          # split in two
+                                   Raw(shown[1]) if old else "The newest",
                                    "warn" if old else "ok", "gaming", "proton")
 
     HOT = {"CPU": 90, "GPU": 90, "Disk": 65}
@@ -1387,7 +1411,10 @@ class DeckPage:
             info.arch_family = fake != "foreign"
             info.is_kde = fake != "foreign"
         self.info, self.checkup, self.snap_on = info, todo, snap
+        self._read_at = time.monotonic()
         self.refresh_btn.set_sensitive(True)
+        if getattr(self, "_stale", False) and self.widget.get_mapped():
+            GLib.idle_add(lambda: (self._reload_if_stale(), False)[1])     # a job ended while this read ran
         for c in self.body.get_children():
             self.body.remove(c)
         ok = info.arch_family and info.is_kde and info.systemd

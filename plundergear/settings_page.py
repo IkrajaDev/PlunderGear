@@ -351,9 +351,12 @@ class SettingsPage:
         else:
             note = {"none": _("You have the newest version."),
                     "fail": _("GitHub couldn't be reached - try again later.")}.get(self.upd_checked, "")
-            self._row(card, _("Version {v}", v=APP_VERSION), note,
-                      Gtk.Spinner(active=True) if self.upd_checking else
-                      _button(_("Check now"), self._update_check, "view-refresh-symbolic"))
+            row = Gtk.Box(spacing=8)
+            # what came with each version, any time (user 12-15: only an update showed it)
+            row.pack_start(_button(_("Captain's Log"), self._history, "document-properties-symbolic"), False, False, 0)
+            row.pack_start(Gtk.Spinner(active=True) if self.upd_checking else
+                           _button(_("Check now"), self._update_check, "view-refresh-symbolic"), False, False, 0)
+            self._row(card, _("Version {v}", v=APP_VERSION), note, row)
         method = su.install_method()
         if info and method == su.METHOD_UNSUPPORTED:
             card.pack_start(_label(_(("This copy wasn't installed from the package - update it the way you "
@@ -384,7 +387,26 @@ class SettingsPage:
             return False
         threading.Thread(target=work, daemon=True).start()
 
-    def _notes(self, info: dict):
+    def _history(self):
+        """The Captain's Log of every version, yours first (GitHub, or what it said last time)."""
+        from plundergear import self_update as su
+
+        def work():
+            got = su.all_notes()
+            GLib.idle_add(done, got)
+
+        def done(got):
+            if not got:
+                from plundergear import dialogs
+                dialogs.ask(self.win, None, _("Captain's Log"),
+                            _("GitHub couldn't be reached - try again later."), ok=_("OK"), cancel="")
+                return False
+            mine = next((r for r in got if r["version"] == APP_VERSION), got[0])
+            self._notes(mine, history=got)
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _notes(self, info: dict, history: Optional[list] = None):
         """The Captain's Log of a version - its name and look as in PlunderHub (user 12-10) - PlunderGear's logo and
         the words on top, the release text in its own rounded panel (the Plunder wheel and the title under it
         centred, accent headings and dots), GitHub on the left, Install / Close on the right."""
@@ -420,10 +442,15 @@ class SettingsPage:
         words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         words.set_valign(Gtk.Align.CENTER)
         words.pack_start(_label(_("Captain's Log"), "po-dialog-title"), False, False, 0)
-        words.pack_start(_label(_("PlunderGear {v} is out - here's what's new.", v=info["version"]),
-                                "po-dialog-text", wrap=True), False, False, 0)
-        if info.get("date"):
-            words.pack_start(_label(info["date"], "bug-small"), False, False, 0)
+        if history is None:
+            words.pack_start(_label(_("PlunderGear {v} is out - here's what's new.", v=info["version"]),
+                                    "po-dialog-text", wrap=True), False, False, 0)
+        else:
+            words.pack_start(_label(_("What came with each version. You have {v}.", v=APP_VERSION),
+                                    "po-dialog-text", wrap=True), False, False, 0)
+        date = _label(info.get("date") or "", "bug-small")
+        if info.get("date") or history:
+            words.pack_start(date, False, False, 0)
         top.pack_start(words, True, True, 0)
         col.pack_start(top, False, False, 0)
 
@@ -438,6 +465,38 @@ class SettingsPage:
         for side in ("top", "bottom", "start", "end"):
             getattr(body, f"set_margin_{side}")(16)
         sw.add(body)
+        if history:
+            # one chip per version, newest first (yours marked): the panel shows the picked one
+            chips = Gtk.FlowBox()
+            chips.set_selection_mode(Gtk.SelectionMode.NONE)
+            chips.set_max_children_per_line(8)
+            chips.set_column_spacing(6)
+            chips.set_row_spacing(6)
+            group = None
+            for r in history:
+                b = Gtk.RadioButton.new_with_label_from_widget(
+                    group, r["version"] + ("  · " + _("yours") if r["version"] == APP_VERSION else ""))
+                group = group or b
+                b.set_mode(False)
+                b.get_style_context().add_class("chip")
+                b.set_active(r is info)
+
+                def show(btn, r=r):
+                    if not btn.get_active():
+                        return
+                    old = sw.get_child()
+                    if old is not None:
+                        sw.remove(old)
+                    nb = _release_widgets(r.get("notes") or _("No notes came with this version."))
+                    for side in ("top", "bottom", "start", "end"):
+                        getattr(nb, f"set_margin_{side}")(16)
+                    sw.add(nb)
+                    nb.show_all()
+                    sw.get_vadjustment().set_value(0)
+                    date.set_text(r.get("date") or "")
+                b.connect("toggled", show)
+                chips.add(b)
+            col.pack_start(chips, False, False, 0)
         panel.pack_start(sw, True, True, 0)
         col.pack_start(panel, True, True, 0)
 

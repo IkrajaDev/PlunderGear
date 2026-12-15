@@ -277,6 +277,33 @@ def lucide(name: str, px: int) -> Gtk.Image:
     return img
 
 
+def back_button(text: str = "Back", cb=None) -> Gtk.Button:
+    """The app's Back button (user 12-15: the bare "‹ Back" chip didn't look modern): a soft pill with the
+    arrow in a small round badge. Hover lights only the background and the border (no relayout)."""
+    b = Gtk.Button()
+    b.get_style_context().add_class("back-btn")
+    row = Gtk.Box(spacing=9)
+    from plundergear import theme
+    k = theme.text_scale_now() / 100              # the badge and the arrow grow with the text size
+    badge = Gtk.Box()
+    badge.get_style_context().add_class("back-ico")
+    badge.set_size_request(round(28 * k), round(28 * k))
+    arrow = lucide("arrow-left", round(16 * k))
+    arrow.set_halign(Gtk.Align.CENTER)
+    arrow.set_valign(Gtk.Align.CENTER)
+    badge.pack_start(arrow, True, True, 0)
+    row.pack_start(badge, False, False, 0)
+    lbl = Gtk.Label(label=text)
+    lbl.get_style_context().add_class("back-text")
+    row.pack_start(lbl, False, False, 0)
+    b.add(row)
+    b.set_halign(Gtk.Align.START)
+    b.set_valign(Gtk.Align.CENTER)
+    if cb is not None:
+        b.connect("clicked", lambda *_a: cb())
+    return b
+
+
 def theme_image(name: str, size) -> Gtk.Image:
     """The desktop theme's icon, never Lucide (program icons: Programs, Launchers, Tools)."""
     return _ORIG_NEW(name, size)

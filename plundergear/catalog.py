@@ -70,6 +70,15 @@ CATEGORIES = [
     ("packages", "Package tools"),
 ]
 
+# key -> the category card's picture (a Lucide file in assets/lucide, user 12-15: pictures find the way faster)
+CATEGORY_ICONS = {
+    "browsers": "globe", "chat": "message-square", "mail": "mail", "music": "headphones",
+    "video": "tv-minimal-play", "graphics": "image", "editing": "clapperboard", "design3d": "box",
+    "office": "file-text", "notes": "notebook-pen", "security": "key-round", "sync": "folder-sync",
+    "dev": "code-xml", "containers": "container", "remote": "screen-share", "terminal": "square-terminal",
+    "tools": "toolbox", "science": "graduation-cap", "packages": "package",
+}
+
 # key -> (one line on the category card,
 #         AppStream categories for "More in ..." on its page,
 #         words that also put an app there when found in its name / summary / keywords -

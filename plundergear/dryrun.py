@@ -149,6 +149,8 @@ def _allowed(argv: List[str]) -> bool:
         if any(a in _WRITE_WORDS for a in args[:3]) and prog not in ("pacman", "journalctl", "pactl"):
             return False
         if prog == "pacman":
+            if args and args[0].startswith("-R") and "p" in args[0][2:] and args[0][1:].isalpha():
+                return True                      # -Rsp: only prints what a removal would take (Remove windows)
             return bool(args) and args[0].startswith(("-Q", "-Si", "-Ss", "-Sl", "-Sg", "-Sp", "-T", "-F", "-V",
                                                       "--version", "--query"))
         if prog == "journalctl":

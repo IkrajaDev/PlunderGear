@@ -248,7 +248,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="PlunderGear")
         self.set_default_size(1280, 820)
-        self._fit_screen()                                  # user 12-06: small screens
+        if not os.environ.get("PLUNDERGEAR_SHOT_SIZE"):     # a picture's own size: not maximised on the
+            self._fit_screen()                              # invisible 1024x768 screen (user 12-15: squashed tour)
         if os.environ.get("PLUNDERGEAR_SHOT_SIZE"):          # dev aid: PLUNDERGEAR_SHOT_SIZE=1000x700
             sw, _x, sh = os.environ["PLUNDERGEAR_SHOT_SIZE"].partition("x")
             self.set_default_size(int(sw), int(sh))
@@ -323,6 +324,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cargo = CargoPage()
         self.deck.cargo = self.cargo                # Deck's windows queue jobs (drivetemp) in Cargo's line
         self.cargo.system_hooks.append(self.deck.quiet_reload)     # PlunderHub installed something (user 12-10)
+        if not hasattr(self.cargo, "finished_hooks"):
+            self.cargo.finished_hooks = []
+        self.cargo.finished_hooks.append(self.deck.job_done)       # ... or we did (user 12-15)
         from plundergear.reinstall_page import ReinstallPage
         self.reinstall = ReinstallPage(self.cargo)      # System -> Reinstall (user 12-01)
         from plundergear.settings_page import SettingsPage
@@ -454,14 +458,22 @@ class MainWindow(Gtk.ApplicationWindow):
                                     or os.environ.get("PLUNDERGEAR_RIG_TAB") or None)
         self.goto(start, tab)
         # PlunderGear's own updates: what the last look found at once, a new look right away (user 12-07), then
-        # every 6 h (it often stays in the tray for days)
+        # every 6 h (it often stays in the tray for days). Counted on the wall clock, looked at every 10 minutes:
+        # a timer's 6 hours stop while a laptop sleeps (user 12-15: the laptop never offered 0.1.2 by itself)
         from plundergear import self_update as _su
         from plundergear.update_banner import UpdateBanner
         self.update_banner = UpdateBanner(self, self.update_holder)
         self.app_update_shown(_su.cached())
+        self._looked = {"app": 0.0, "proton": 0.0}       # time.time() of the last answered look
+        self._looking = set()
         if not os.environ.get("PLUNDERGEAR_SELFTEST") and not os.environ.get("PLUNDERGEAR_SHOT"):
             GLib.timeout_add_seconds(1, lambda: (self.app_update_check(), False)[1])
-            GLib.timeout_add_seconds(_su.CHECK_EVERY, lambda: (self.app_update_check(), True)[1])
+            def later():
+                self.proton_check()                                        # after the start's rush
+                self.connect("map", lambda *_: self.looks_due(30 * 60))     # opened from the tray: a fresh look
+                return False
+            GLib.timeout_add_seconds(20, later)
+            GLib.timeout_add_seconds(600, lambda: (self.looks_due(_su.CHECK_EVERY), True)[1])
         # nothing focused at start: the search box keeps its "Search (Ctrl+F)" hint until it is wanted
         self.connect("map", lambda *_: GLib.idle_add(lambda: (self.set_focus(None), False)[1]))
         if os.environ.get("PLUNDERGEAR_LATER"):         # dev aid: PLUNDERGEAR_LATER=<section>:<secs> opens it later
@@ -497,20 +509,80 @@ class MainWindow(Gtk.ApplicationWindow):
             tray.language_changed()
         self.queue_draw()                                # what is drawn by hand
 
+    def looks_due(self, older_than: float):
+        """The looks on GitHub (a new PlunderGear, a new Proton) whose last answer is older than this (seconds)."""
+        import time as _time
+        now = _time.time()
+        if now - self._looked["app"] > older_than:
+            self.app_update_check(tries=1)
+        if now - self._looked["proton"] > older_than:
+            self.proton_check()
+
     def app_update_check(self, tries: int = 5):
         """Looks on GitHub for a newer PlunderGear in the background (when Settings lets it). No answer (started
         with the computer, the network isn't up yet): again every 2 minutes, a few times."""
         from plundergear import self_update as su
-        if not su.checking_on():
+        if not su.checking_on() or "app" in self._looking:
             return
+        self._looking.add("app")
 
         def work():
-            info = su.check()
+            import time as _time
+            try:
+                info = su.check()
+            finally:
+                self._looking.discard("app")
+            if su.reached:
+                self._looked["app"] = _time.time()
             again = not su.reached and tries > 1
             GLib.idle_add(lambda: (self.app_update_shown(info), False)[1])
             if again:
                 GLib.timeout_add_seconds(120, lambda: (self.app_update_check(tries - 1), False)[1])
         threading.Thread(target=work, daemon=True).start()
+
+    def proton_check(self):
+        """A newer Proton-GE / Proton-CachyOS on GitHub, looked at in the background - only for the families we
+        keep in the launchers (user 12-15: it was looked at only when Gaming > Proton was opened). Deck's Proton
+        card and Gaming > Proton then show it."""
+        if "proton" in self._looking:
+            return
+        self._looking.add("proton")
+
+        def work():
+            import time as _time
+            from plundergear import proton_store as ps
+            changed, answered = False, True
+            try:
+                for fam in ps.FAMILIES:
+                    if ps.latest_build(fam) is None:
+                        continue
+                    try:
+                        rel = ps.newest_release(fam)
+                    except Exception:            # noqa: BLE001 - no network: the next tick tries again
+                        answered = False
+                        continue
+                    known = ps.cached_releases(fam)
+                    if rel is not None and (not known or known[0].tag != rel.tag):
+                        try:
+                            ps.releases(fam, refresh=True)
+                            changed = True
+                        except Exception:        # noqa: BLE001
+                            answered = False
+            finally:
+                self._looking.discard("proton")
+            if answered:
+                self._looked["proton"] = _time.time()
+            if changed:
+                GLib.idle_add(lambda: (self._proton_news(), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _proton_news(self):
+        self.deck.job_done()                     # Deck's Proton card: "newer one out"
+        gd = getattr(self, "gundeck", None)
+        if gd is not None and getattr(gd, "proton", None) is not None:
+            gd._proton_at = 0                    # Gaming > Proton asks GitHub again when opened
+            if gd.tab == "proton" and gd.widget.get_mapped():
+                gd._proton_info()
 
     def app_update_shown(self, info):
         """The sidebar's card (and Settings > System, when it is open) say what the last look found."""

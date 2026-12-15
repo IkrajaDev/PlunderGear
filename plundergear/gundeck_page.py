@@ -181,23 +181,22 @@ class GunDeckPage:
             self.body.pack_start(_label("Checking your system…", "page-sub"), False, False, 0)
             return
         todo = [c for c in self.checks if c.status == gaming.WARN and c.fix]
-        hero = Gtk.Box(spacing=16)
-        hero.get_style_context().add_class("card")
-        hero.get_style_context().add_class("hero")
-        if todo:
-            hero.get_style_context().add_class("warn-hero")
+        from plundergear import reflow
+        hero = reflow.card_box(("hero", "warn-hero" if todo else ""), False, 16)   # big text: buttons go under
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         if todo:
-            texts.pack_start(_label(f"{len(todo)} thing{'s' if len(todo) > 1 else ''} to fix", "hero-title"),
+            texts.pack_start(_label(f"{len(todo)} thing{'s' if len(todo) > 1 else ''} to fix", "hero-title", wrap=True),
                              False, False, 0)
             texts.pack_start(_label("One click fixes them all, with one password.", "card-note", wrap=True),
                              False, False, 0)
         else:
-            texts.pack_start(_label("Ready for battle", "hero-title"), False, False, 0)
+            texts.pack_start(_label("Ready for battle", "hero-title", wrap=True), False, False, 0)
             texts.pack_start(_label("Everything games need is here.", "card-note",
                                     wrap=True), False, False, 0)
             from plundergear.calm_art import Scene
-            hero.pack_start(Scene("boat", 64), False, False, 0)
+            boat = Scene("boat", 64)
+            boat.set_halign(Gtk.Align.START)           # folded (big text): over the text's left edge
+            hero.pack_start(boat, False, False, 0)
         hero.pack_start(texts, True, True, 0)
         if todo:
             b = Gtk.Button(label="Fixing…" if self._fix_running() else "Fix all")
@@ -224,7 +223,7 @@ class GunDeckPage:
             img.set_valign(Gtk.Align.CENTER)
             row.pack_start(img, False, False, 0)
             t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            t.pack_start(_label(c.title, "card-value-sm"), False, False, 0)
+            t.pack_start(_label(c.title, "card-value-sm", wrap=True), False, False, 0)
             t.pack_start(_label(c.text, "card-note", wrap=True), False, False, 0)
             row.pack_start(t, True, True, 0)
             if c.fix and c.status != gaming.OK:

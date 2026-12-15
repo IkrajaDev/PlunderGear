@@ -344,7 +344,8 @@ button.chip {{ background-image: none; background-color: rgba({accent_rgb}, 0.08
 button.chip:hover {{ background-color: rgba({accent_rgb}, 0.16); }}
 button.chip.chip-on, button.chip:checked {{ background-color: {accent}; color: {on_accent}; border-color: {accent}; }}
 button.chip:disabled {{ opacity: 0.4; background-color: rgba({accent_rgb}, 0.04); }}
-button.cat-card {{ padding: 16px 16px 14px 16px; }}
+button.cat-card {{ padding: 20px 20px 16px 20px; }}
+.cat-icon {{ color: {accent}; -gtk-icon-shadow: 0 0 10px rgba({accent_rgb}, 0.45); }}
 .cat-name {{ font-size: 17px; font-weight: 800; }}
 .cat-count {{ color: {accent}; font-size: 12px; font-weight: 700; }}
 .hint-card {{ background-image: linear-gradient(120deg, rgba({accent_rgb}, 0.16), {bg_raised} 65%);
@@ -358,6 +359,71 @@ button.danger {{ background-image: none; background-color: {danger}; color: #1a0
                  border-radius: 10px; padding: 6px 16px; font-weight: 700; transition: background-color 120ms ease; }}
 button.danger:hover {{ background-color: #f06a62; }}
 .queue-bar {{ background-color: {bg_alt}; border-top: 1px solid rgba({accent_rgb}, 0.25); padding: 14px 32px; }}
+/* programs picked together + the floating job card (user 12-15) */
+.job-card {{ background-color: {bg_raised}; border: 1px solid rgba({accent_rgb}, 0.28); border-radius: 20px;
+             padding: 14px 18px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }}
+.job-title {{ font-size: 15px; font-weight: 700; }}
+.job-step {{ color: {fg_dim}; font-size: 13px; }}
+.job-step.bad {{ color: {danger}; }}
+.job-count {{ background-color: rgba({accent_rgb}, 0.16); color: {accent}; border-radius: 999px; padding: 1px 10px;
+              font-size: 12px; font-weight: 800; }}
+.pick-tray {{ background-color: {bg_raised}; border: 1px solid rgba({accent_rgb}, 0.45); border-radius: 999px;
+              padding: 8px 10px 8px 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); }}
+button.pick-icons {{ background-color: transparent; border: none; padding: 2px 4px; border-radius: 999px; }}
+button.pick-icons:hover {{ background-color: rgba({accent_rgb}, 0.12); }}
+.pick-icon {{ background-color: {bg_alt}; border-radius: 999px; padding: 3px; border: 2px solid {bg_raised}; }}
+.pick-more {{ color: {fg_dim}; font-size: 12px; font-weight: 800; }}
+.pick-count {{ font-size: 15px; font-weight: 800; }}
+.pick-note {{ color: {fg_dim}; font-size: 12px; }}
+button.pick-go {{ border-radius: 999px; padding: 8px 20px; font-size: 14px; font-weight: 800; }}
+button.pick-clear {{ border-radius: 999px; }}
+.pick-pop-title {{ font-size: 13px; font-weight: 800; color: {fg_dim}; margin-bottom: 4px; }}
+.pick-row {{ padding: 4px 2px; }}
+.pick-row-name {{ font-weight: 700; }}
+button.pick-x {{ background-color: transparent; border: none; border-radius: 999px; padding: 4px; }}
+button.pick-x:hover {{ background-color: rgba(229, 83, 75, 0.18); }}
+button.pick-mark {{ background-color: transparent; background-image: none; border: none; box-shadow: none;
+                    padding: 0; min-width: 0; min-height: 0; border-radius: 999px; }}
+button.pick-mark:hover {{ background-color: rgba({accent_rgb}, 0.18); }}
+button.app-card.picked {{ border-color: {accent}; background-color: #123c39; }}
+button.app-row {{ padding: 14px 16px; }}
+.app-row-box {{ background-color: {bg_raised}; border-radius: 16px; padding: 14px 16px;
+                border: 1px solid rgba({accent_rgb}, 0.10); transition: background-color 120ms ease, border-color 120ms ease; }}
+.app-row-box:hover {{ background-color: #143a3c; border-color: rgba({accent_rgb}, 0.35); }}
+.app-row-box.picked {{ border-color: {accent}; background-color: #123c39; }}
+.pg-narrow .app-row-box {{ padding: 12px 12px; }}
+/* a program's page (user 12-15): hero on top, pill buttons */
+.detail-hero {{ background-image: linear-gradient(125deg, {bg_raised} 0%, {bg_raised} 45%, rgba({accent_rgb}, 0.20) 100%);
+                border: 1px solid rgba({accent_rgb}, 0.22); border-radius: 26px; padding: 28px 30px; }}
+.detail-icon {{ -gtk-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); }}
+.detail-name {{ font-size: 32px; font-weight: 800; }}
+.detail-sub {{ font-size: 16px; color: {fg}; opacity: 0.82; }}
+.detail-dev {{ font-size: 13px; color: {fg_dim}; }}
+button.hero-action {{ border-radius: 999px; padding: 11px 30px; font-size: 15px; font-weight: 800; min-width: 150px; }}
+button.accent.hero-action {{ box-shadow: 0 6px 20px rgba({accent_rgb}, 0.30); }}
+button.chip.hero-action {{ background-color: rgba({accent_rgb}, 0.06); border: 1.5px solid rgba({accent_rgb}, 0.55);
+                           color: {accent}; }}
+button.chip.hero-action.picked-chip {{ background-color: {accent}; color: {on_accent}; border-color: {accent}; }}
+button.danger.hero-action {{ background-color: transparent; color: {danger}; border: 1.5px solid rgba(229, 83, 75, 0.6); }}
+button.danger.hero-action:hover {{ background-color: rgba(229, 83, 75, 0.14); }}
+.src-pkg {{ font-size: 13px; color: {fg_dim}; font-weight: 600; }}
+button.web-chip {{ border-radius: 999px; padding: 6px 16px; }}
+.pg-narrow .detail-hero {{ padding: 18px 18px; border-radius: 20px; }}
+.pg-narrow .detail-name {{ font-size: 25px; }}
+.pg-narrow .detail-sub {{ font-size: 14px; }}
+.pg-narrow button.hero-action {{ min-width: 0; padding: 10px 22px; }}
+.pg-narrow .pick-tray {{ padding: 6px 8px; }}
+.pick-tray.wide {{ border-radius: 22px; padding: 10px 12px; }}
+.pg-narrow .job-card {{ padding: 12px 12px; }}
+button.pick-pill {{ background-image: none; background-color: rgba({accent_rgb}, 0.10); color: {accent};
+                    border: 1.5px solid rgba({accent_rgb}, 0.55); border-radius: 999px; padding: 6px 12px;
+                    font-weight: 800; font-size: 13px; box-shadow: none; }}
+button.pick-pill:hover {{ background-color: rgba({accent_rgb}, 0.22); }}
+button.pick-pill.on {{ background-color: {accent}; color: {on_accent}; border-color: {accent}; }}
+button.pick-pill.on:hover {{ background-color: {accent_hover}; }}
+button.pick-pill:disabled {{ background-color: transparent; border-color: rgba({accent_rgb}, 0.25); color: {fg_dim}; }}
+button.pick-pill:disabled label {{ color: {fg_dim}; }}
+button.chip.picked-chip {{ background-color: rgba({accent_rgb}, 0.22); border-color: {accent}; color: {accent}; }}
 textview.queue-log, textview.queue-log text {{ background-color: {bg}; color: {fg_dim}; font-size: 12px; }}
 .fallback-icon {{ color: {accent}; -gtk-icon-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }}
 .source-logo {{ -gtk-icon-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }}
@@ -395,7 +461,27 @@ button.po-choice.po-choice-on {{ border-color: {accent}; background-color: rgba(
 button.shot {{ background-image: none; background-color: {bg_raised}; border: 1px solid rgba({accent_rgb}, 0.12);
                border-radius: 12px; padding: 0; box-shadow: none; transition: border-color 120ms ease; }}
 button.shot:hover {{ border-color: rgba({accent_rgb}, 0.55); }}
-window.shot-view {{ background-color: {bg}; border: 1px solid rgba({accent_rgb}, 0.35); }}
+.pick-tray.rm-tray {{ border-color: rgba(232, 84, 74, 0.55); }}
+button.pick-pill.rm {{ background-color: rgba(232, 84, 74, 0.08); color: #f08a80; border-color: rgba(232, 84, 74, 0.45); }}
+button.pick-pill.rm:hover {{ background-color: rgba(232, 84, 74, 0.14); border-color: rgba(232, 84, 74, 0.8); }}
+button.pick-pill.rm.on {{ background-image: none; background-color: #e8544a; color: #1a0907; border-color: #e8544a; }}
+.app-row-box.rm-picked {{ border-color: rgba(232, 84, 74, 0.85); background-color: #2a2422; }}
+.rm-row {{ padding: 4px 2px; }}
+.rm-all {{ font-weight: 700; margin-bottom: 4px; }}
+button.back-btn {{ background-image: none; background-color: rgba({accent_rgb}, 0.07);
+                  border: 1px solid rgba({accent_rgb}, 0.20); border-radius: 999px; padding: 4px 16px 4px 4px;
+                  box-shadow: none; transition: background-color 140ms ease, border-color 140ms ease; }}
+button.back-btn:hover {{ background-color: rgba({accent_rgb}, 0.15); border-color: rgba({accent_rgb}, 0.55); }}
+button.back-btn:active {{ background-color: rgba({accent_rgb}, 0.24); }}
+.back-ico {{ background-color: rgba({accent_rgb}, 0.16); border-radius: 999px; color: {accent}; }}
+button.back-btn:hover .back-ico {{ background-color: rgba({accent_rgb}, 0.30); }}
+.back-text {{ font-weight: 700; font-size: 14px; }}
+.lightbox {{ background-color: rgba(3, 12, 13, 0.88); }}
+button.lb-btn {{ background-image: none; background-color: rgba(20, 58, 60, 0.92); border: 1px solid rgba({accent_rgb}, 0.35);
+                border-radius: 999px; min-width: 46px; min-height: 46px; padding: 0; box-shadow: none;
+                transition: background-color 120ms ease, border-color 120ms ease; }}
+button.lb-btn:hover {{ background-color: rgba(30, 80, 80, 0.98); border-color: {accent}; }}
+.lb-count {{ background-color: rgba(20, 58, 60, 0.92); border-radius: 999px; padding: 4px 14px; font-weight: 700; }}
 .app-state.update {{ color: {warn}; }}
 button.chip.chip-update {{ border-color: rgba(240, 180, 41, 0.55); color: {warn}; }}
 button.chip.chip-update:checked {{ background-color: {warn}; color: #1a1200; border-color: {warn}; }}

@@ -22,10 +22,13 @@ def _shown(widget) -> List[Gtk.Widget]:
 
 
 class Flex(Gtk.Box):
-    def __init__(self, spacing: int = 0, folded_spacing: Optional[int] = None, whole: bool = False):
-        """whole: folds as soon as a text would be cut (…), not only when the least widths don't fit."""
+    def __init__(self, spacing: int = 0, folded_spacing: Optional[int] = None, whole: bool = False, soft: int = 0):
+        """whole: folds as soon as a text would be cut (…), not only when the least widths don't fit.
+        soft: folds when a child would get less than this many px of the width it would like (a wrapping text
+        squeezed to a word per line - user 12-15: "6 u-p-d-at-es" on a hero card at text size 150)."""
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=spacing)
         self._whole = int(whole)
+        self._soft = soft
         self._wide_spacing = spacing
         self._folded_spacing = spacing if folded_spacing is None else folded_spacing
         self._idle = 0
@@ -35,16 +38,29 @@ class Flex(Gtk.Box):
     def folded(self) -> bool:
         return self.get_orientation() == Gtk.Orientation.VERTICAL
 
+    def _frame(self) -> int:
+        """Its own CSS padding + border (a card's look on the Flex itself): left out, it folded too late."""
+        ctx = self.get_style_context()
+        st = ctx.get_state()
+        p, b = ctx.get_padding(st), ctx.get_border(st)
+        return p.left + p.right + b.left + b.right
+
     def _wide_min(self) -> int:
         kids = _shown(self)
-        return sum(c.get_preferred_width()[self._whole] for c in kids) + self._wide_spacing * max(0, len(kids) - 1)
+        if self._soft:
+            ws = [c.get_preferred_width() for c in kids]
+            need = sum(max(m, min(n, self._soft)) for m, n in ws)
+        else:
+            need = sum(c.get_preferred_width()[self._whole] for c in kids)
+        return need + self._wide_spacing * max(0, len(kids) - 1) + self._frame()
 
     def do_get_preferred_width(self):
         kids = _shown(self)
         if not kids:
             return 0, 0
-        least = max(c.get_preferred_width()[0] for c in kids)
-        nat = sum(c.get_preferred_width()[1] for c in kids) + self._wide_spacing * (len(kids) - 1)
+        f = self._frame()
+        least = max(c.get_preferred_width()[0] for c in kids) + f
+        nat = sum(c.get_preferred_width()[1] for c in kids) + self._wide_spacing * (len(kids) - 1) + f
         return least, max(least, nat)
 
 
@@ -59,9 +75,19 @@ class Flex(Gtk.Box):
 
     def _set(self, fold: bool):
         self._idle = 0
+        w = self.get_allocated_width()
+        if w > 1:                                # decided again on the width it has NOW: a wider allocation that came
+            need = self._wide_min()              # while this waited was dropped, and it stayed folded (user 12-15)
+            fold = w < need if not self.folded() else w < need + SLACK
         if fold != self.folded():
             self.set_orientation(Gtk.Orientation.VERTICAL if fold else Gtk.Orientation.HORIZONTAL)
             self.set_spacing(self._folded_spacing if fold else self._wide_spacing)
+            if self._soft:                       # a hero's buttons under its text: their own width, at the left
+                for c in self.get_children():
+                    if self.query_child_packing(c)[3] == Gtk.PackType.END:
+                        if not hasattr(c, "_flex_halign"):
+                            c._flex_halign = c.get_halign()
+                        c.set_halign(Gtk.Align.START if fold else c._flex_halign)
             self.queue_resize()
         return False
 
@@ -346,3 +372,19 @@ class Droppable(Gtk.Box):
         if getattr(self, "_idle", 0):
             GLib.source_remove(self._idle)
             self._idle = 0
+
+
+def card_box(classes, vertical: bool, spacing: int) -> Gtk.Box:
+    """The pages' card: a plain Box; a side-by-side hero card (text + its buttons) is a Flex that puts the buttons
+    under the text before the text would be squeezed to a word per line (user 12-15, text size 150)."""
+    hero = not vertical and any(c in ("hero", "warn-hero") for c in classes)
+    if hero:
+        from plundergear import theme
+        box = Flex(spacing=spacing, folded_spacing=10, soft=int(200 * theme.text_scale_now() / 100))
+    else:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
+                      spacing=spacing)
+    for c in ("card",) + tuple(classes):
+        if c:
+            box.get_style_context().add_class(c)
+    return box

@@ -4,6 +4,7 @@
 """Cargo: find and install programs - our picks, and everything in pacman, Flathub and the AUR."""
 
 import hashlib
+import math
 import os
 import subprocess
 import queue
@@ -24,7 +25,7 @@ from plundergear import cargo_index, catalog, dialogs, popularity, requirements,
 from plundergear import i18n
 from plundergear import reflow  # noqa: E402
 from plundergear.installer import Installer, Job, aur_helper
-from plundergear import theme  # noqa: E402
+from plundergear import icons, theme  # noqa: E402
 from plundergear.cargo_index import Entry, Index, SourceRef, aur_search, load_index
 from plundergear.sysinfo import human_size
 
@@ -274,6 +275,80 @@ SOURCE_NAME = {"pacman": "Arch Linux - official package", "flatpak": "Flathub", 
                "github": "GitHub"}
 
 
+def _brought_along(src: SourceRef) -> list:
+    """[name, bytes] of what an Arch / AUR package brought along that nothing else uses (pacman -Rs takes those)."""
+    if src.kind not in ("pacman", "aur"):
+        return []
+    try:
+        out = subprocess.run(["pacman", "-Rsp", "--print-format", "%n %s", src.name], capture_output=True,
+                             text=True, timeout=20, env={**os.environ, "LC_ALL": "C"}).stdout
+        return [l.split() for l in out.splitlines() if len(l.split()) == 2 and l.split()[0] != src.name]
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def _brought_text(src: SourceRef, extra: list, short: bool = False) -> str:
+    """The "also remove" box's words, or "" when there is nothing to offer. short: a line in the list of several."""
+    if extra:
+        size = sum(int(b) for _n, b in extra if b.isdigit())
+        if short:
+            hs = human_size(size).replace(" ", "\u00a0")       # "712 KB" never broken in two
+            return f"Also what it brought along ({len(extra)} package{'s' if len(extra) > 1 else ''}, {hs})"
+        return (f"Also remove what it brought along ({len(extra)} package{'s' if len(extra) > 1 else ''}, "
+                f"{human_size(size)} - nothing else uses {'them' if len(extra) > 1 else 'it'})")
+    if src.kind == "flatpak":
+        return "Also the Flatpak parts no app uses any more" if short else \
+            "Also remove the Flatpak parts no app uses any more"
+    return ""
+
+
+def _soft_note(text: str) -> Gtk.Label:
+    """A grey note beside a title: wraps in a small window instead of widening the page."""
+    lbl = _label(text, "card-note", wrap=True)
+    lbl.set_width_chars(10)
+    lbl.set_valign(Gtk.Align.CENTER)
+    return lbl
+
+
+def shot_pixbuf(f: str, w: int, h: int):
+    """A screenshot fitted into w x h, without the see-through border many Flathub pictures carry (user 12-15:
+    the card showed a small picture in a big empty frame)."""
+    full = GdkPixbuf.Pixbuf.new_from_file(f)
+    if full.get_has_alpha():
+        sw = min(240, full.get_width())
+        sh = max(1, int(full.get_height() * sw / full.get_width()))
+        small = full.scale_simple(sw, sh, GdkPixbuf.InterpType.BILINEAR)
+        px, stride, n = small.get_pixels(), small.get_rowstride(), small.get_n_channels()
+        rows = [y for y in range(sh) if any(px[y * stride + x * n + 3] > 24 for x in range(sw))]
+        cols = [x for x in range(sw) if any(px[y * stride + x * n + 3] > 24 for y in range(sh))] if rows else []
+        if rows and cols:
+            fx, fy = full.get_width() / sw, full.get_height() / sh
+            x0, y0 = int(cols[0] * fx), int(rows[0] * fy)
+            x1 = min(full.get_width(), int((cols[-1] + 1) * fx))
+            y1 = min(full.get_height(), int((rows[-1] + 1) * fy))
+            if (x1 - x0) * (y1 - y0) < full.get_width() * full.get_height() * 0.97:
+                full = full.new_subpixbuf(x0, y0, x1 - x0, y1 - y0)
+    k = min(w / full.get_width(), h / full.get_height())
+    return full.scale_simple(max(1, int(full.get_width() * k)), max(1, int(full.get_height() * k)),
+                             GdkPixbuf.InterpType.BILINEAR)
+
+
+def _rounded(pb, r: float):
+    """A picture with rounded corners, as a cairo surface."""
+    import cairo
+    w, h = pb.get_width(), pb.get_height()
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    cr = cairo.Context(surf)
+    cr.new_sub_path()
+    for cx, cy, a0 in ((w - r, r, -math.pi / 2), (w - r, h - r, 0), (r, h - r, math.pi / 2), (r, r, math.pi)):
+        cr.arc(cx, cy, r, a0, a0 + math.pi / 2)
+    cr.close_path()
+    cr.clip()
+    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+    cr.paint()
+    return surf
+
+
 def _source_logo(kind: str, px: int = 36, repo: str = "") -> Gtk.Widget:
     """The source's logo (Arch / CachyOS / Flathub / our AUR mark); the text badge until one is there."""
     if kind in ("aur", "pacman"):
@@ -400,8 +475,27 @@ class CargoPage:
         self.top_btn.connect("clicked", self._to_top)
         overlay.add_overlay(self.top_btn)
         root.pack_start(overlay, True, True, 0)
-        # the install bar sits under every page (MainWindow packs it), so a Gun deck install shows too
-        self.queue_bar = self._build_queue_bar()
+        # programs picked together (user 12-15): a floating bar over the pages while something is picked
+        from plundergear.cargo_float import JobCard, PickTray
+        self.picks: Dict[str, Entry] = {}
+        self.pick_tray = PickTray(self)
+        # the Installed list: several selected to remove together (user 12-15)
+        self.rm_picks: Dict[str, Entry] = {}
+        self.rm_tray = PickTray(self, remove=True)
+        for tray in (self.pick_tray, self.rm_tray):
+            tray.widget.set_valign(Gtk.Align.END)
+            tray.widget.set_margin_bottom(18)
+            overlay.add_overlay(tray.widget)
+        from plundergear.cargo_float import Lightbox
+        self.lightbox = Lightbox(self)
+        overlay.add_overlay(self.lightbox.widget)
+        self.stack.connect("notify::visible-child", lambda *_a: self.lightbox.is_open() and self.lightbox.close())
+        overlay.connect("size-allocate", lambda _w, a: (self.pick_tray.fit(a.width), self.rm_tray.fit(a.width)))
+        self._marks: Dict[str, list] = {}         # entry key -> the Mark widgets of its cards on screen
+        # what runs now: a floating card under every page (MainWindow packs it), so a Gun deck install shows too
+        self.job_card = JobCard(self)
+        self.queue_bar = self.job_card.widget
+        self._hide_timer = 0
         self.listeners = []        # callables run after the index loads and after every job
         self.system_hooks = []     # callables(kinds) when something else installed / removed (system_watch)
         self._job_ended_at = 0.0
@@ -435,6 +529,8 @@ class CargoPage:
         self.stack.add_named(self.results_scroll, "results")
         self.detail_scroll, self.detail_box = self._scroll_box()
         self.stack.add_named(self.detail_scroll, "detail")
+        # a full-screen or ultrawide window: the program page stays a readable width, centred (user 12-15)
+        self.detail_scroll.connect("size-allocate", self._detail_width)
         # pages visible from the start: the lists usually load before Programs is first opened, and a
         # Gtk.Stack ignores a switch to a hidden page (it stayed on "Reading the program lists…")
         for child in self.stack.get_children():
@@ -461,7 +557,7 @@ class CargoPage:
     def _scroll_box(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         box.set_margin_top(8)
-        box.set_margin_bottom(28)
+        box.set_margin_bottom(110)               # the last cards scroll clear of the floating picks bar
         box.set_margin_start(32)
         box.set_margin_end(32)
         sc = Gtk.ScrolledWindow()
@@ -471,13 +567,36 @@ class CargoPage:
         sc.get_vadjustment().connect("value-changed", self._update_top_btn)
         return sc, box
 
+    DETAIL_MAX = 1180
+
+    def _detail_width(self, _w, a):
+        most = self.DETAIL_MAX * theme.text_scale_now() / 100
+        side = int(max(32, (a.width - most) / 2))
+        if side != self.detail_box.get_margin_start():
+            def go():
+                self.detail_box.set_margin_start(side)
+                self.detail_box.set_margin_end(side)
+                return False
+            GLib.idle_add(go)
+
     @staticmethod
     def _clear(box):
         for c in box.get_children():
             box.remove(c)
 
-    def _flow(self):
+    ROW_W = 420          # program rows: one more column per this many pixels (at text size 100)
+
+    def _flow(self, cols_by_width: bool = False):
+        """cols_by_width: program rows - as many columns as fit (user 12-15: one stretched column on a wide window
+        left most of each row empty)."""
         f = Gtk.FlowBox()
+        if cols_by_width:
+            def allocated(w, a):
+                col = self.ROW_W * theme.text_scale_now() / 100 + 12
+                n = max(1, min(5, int((a.width + 12) // col)))
+                if n != w.get_max_children_per_line():
+                    GLib.idle_add(lambda: (w.set_min_children_per_line(n), w.set_max_children_per_line(n)) and False)
+            f.connect("size-allocate", allocated)
         f.set_selection_mode(Gtk.SelectionMode.NONE)
         f.set_homogeneous(True)
         f.set_min_children_per_line(1)
@@ -541,6 +660,13 @@ class CargoPage:
         if tray_mod.check_settings()["start"]:          # the gear's "When the computer starts" (user 12-01)
             self._check_updates()
         self._tell()
+        if os.environ.get("PLUNDERGEAR_PICK"):          # dev aid: PLUNDERGEAR_PICK=vlc,gimp (+ _PICK_GO=1 installs them)
+            for n in os.environ["PLUNDERGEAR_PICK"].split(","):
+                hit = next((x for x in self.index.search(n) if x.installed is None), None)
+                if hit is not None and hit.key not in self.picks:
+                    self.toggle_pick(hit)
+            if os.environ.get("PLUNDERGEAR_PICK_GO"):
+                GLib.timeout_add(2500, lambda: (self.install_picks(), False)[1])
         if os.environ.get("PLUNDERGEAR_CATEGORY"):      # dev aid for screenshots
             self.show_category(os.environ["PLUNDERGEAR_CATEGORY"])
         if os.environ.get("PLUNDERGEAR_SCROLL"):        # dev aid: scroll the shown page down
@@ -568,7 +694,7 @@ class CargoPage:
                             return False
                         GLib.timeout_add(2500, press)
                         if os.environ.get("PLUNDERGEAR_SHOWLOG"):
-                            GLib.timeout_add(2700, lambda: self.q_details.set_active(True) and False)
+                            GLib.timeout_add(2700, lambda: self.job_card.details.set_active(True) and False)
         return False
 
     def _show_counts(self):
@@ -606,17 +732,27 @@ class CargoPage:
 
     # ------------------------------------------------------------ cards
     def _card(self, e: Entry) -> Gtk.Widget:
-        btn = Gtk.Button()
-        btn.get_style_context().add_class("app-card")
-        btn.set_relief(Gtk.ReliefStyle.NONE)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        top = Gtk.Box(spacing=12)
-        top.pack_start(entry_icon(e, 48), False, False, 0)
-        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
+        """One program, as a flat row (user 12-15: no empty space): its icon, name and sources, one or two lines
+        about it - and on the right a clear "+ Pick" button (a bare + wasn't clear enough) or how it stands. The
+        button is part of the row (not laid over it): a narrow window puts it under the text, nothing is cut."""
+        ev = Gtk.EventBox()
+        ev.set_above_child(False)
+        ev.set_can_focus(True)
+        card = reflow.Flex(spacing=14, folded_spacing=10)
+        frame = Gtk.Box()                         # the look on a box around the Flex (it measures children only)
+        frame.get_style_context().add_class("app-row-box")
+        frame.pack_start(card, True, True, 0)
+        ev.add(frame)
+        box = Gtk.Box(spacing=14)
+        icon = entry_icon(e, 48)
+        icon.set_valign(Gtk.Align.CENTER)
+        box.pack_start(icon, False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
         name = _label(e.name, "app-name")
         name.set_ellipsize(Pango.EllipsizeMode.END)
-        name.set_max_width_chars(20)
-        names.pack_start(name, False, False, 0)
+        name.set_width_chars(6)
+        name.set_max_width_chars(22)
+        col.pack_start(name, False, False, 0)
         badges = Gtk.Box(spacing=4)
         inst = e.installed
         seen_kinds = []
@@ -631,36 +767,361 @@ class CargoPage:
                     best if best is not None and best.kind == "pacman" else s
                 text = cargo_index.repo_owner(ref.repo)
             badges.pack_start(_badge(s.kind, inst is not None and inst.kind == s.kind, text), False, False, 0)
-        names.pack_start(badges, False, False, 0)
-        top.pack_start(names, True, True, 0)
-        box.pack_start(top, False, False, 0)
-        summary = _label(i18n.whole(e.summary) or " ", "app-summary", wrap=True, lines=2)
-        summary.set_max_width_chars(28)       # else the natural width makes cards too wide
-        summary.set_size_request(-1, 34)
-        summary.set_valign(Gtk.Align.START)
-        box.pack_start(summary, False, False, 0)
+        col.pack_start(badges, False, False, 0)
         upd = self._update_of(e)
-        if upd:
-            state = _label("↑ Update ready", "app-state update")
-        elif inst:
-            state = _label("✓ Installed", "app-state ok")
-        else:
-            state = _label("", "app-state")
-        box.pack_start(state, False, False, 0)
-        btn.add(box)
-        btn.connect("clicked", lambda *_: self.show_detail(e))
+        if upd or inst:
+            st = _label("↑ Update ready" if upd else "✓ Installed", "app-state update" if upd else "app-state ok")
+            col.pack_start(st, False, False, 0)
+        summary = _label(i18n.whole(e.summary) or "", "app-summary", wrap=True, lines=2)
+        summary.set_width_chars(8)
+        summary.set_max_width_chars(40)       # else the natural width makes cards too wide
+        if summary.get_text():
+            col.pack_start(summary, False, False, 0)
+        box.pack_start(col, True, True, 0)
+        card.pack_start(box, True, True, 0)
+        state = self._mark_state(e)
+        pill = None
+        if state is not None:                     # installed (and not busy): nothing to pick
+            from plundergear.cargo_float import Mark
+            pill = Gtk.Button()
+            pill.get_style_context().add_class("pick-pill")
+            inner = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+            pill.mark = Mark(state, self._job_frac(e), size=18)
+            pill.mark.set_no_show_all(True)
+            pill.lbl = Gtk.Label()
+            inner.pack_start(pill.mark, False, False, 0)
+            inner.pack_start(pill.lbl, False, False, 0)
+            pill.add(inner)
+            pill.set_valign(Gtk.Align.CENTER)
+            pill.card, pill.entry = frame, e
+            pill.connect("clicked", lambda *_: self.toggle_rm(e) if e.installed is not None else self.toggle_pick(e))
+            card.pack_end(pill, False, False, 0)
+            self._marks.setdefault(e.key, []).append(pill)
+            self._pill_look(pill, state)
+
+        # the whole row opens the program's page; hover lights it (a Box has no :hover of its own)
+        def enter(*_a):
+            frame.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+
+        def leave(_w, ev_):
+            if ev_.detail != Gdk.NotifyType.INFERIOR:
+                frame.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+
+        def release(_w, ev_):
+            if ev_.button != 1:
+                return False
+            if pill is not None and pill.get_mapped():      # a click on Pick / Select is the button's alone
+                rx, ry = ev_.x_root, ev_.y_root              # (it went on to the row: the page opened; user 12-15)
+                ox, oy = pill.get_window().get_origin()[-2:]
+                a = pill.get_allocation()                   # in its window's coordinates
+                if a.x <= rx - ox < a.x + a.width and a.y <= ry - oy < a.y + a.height:
+                    return False
+            self.show_detail(e)
+            return False
+
+        def key(_w, ev_):
+            if ev_.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+                self.show_detail(e)
+                return True
+            return False
+        ev.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK |
+                      Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        ev.connect("enter-notify-event", enter)
+        ev.connect("leave-notify-event", leave)
+        ev.connect("button-release-event", release)
+        ev.connect("key-press-event", key)
         child = Gtk.FlowBoxChild()
         child.set_can_focus(False)
-        child.add(btn)
+        child.add(ev)
         return child
 
+    def _pill_look(self, pill, state: str):
+        """+ Pick / ✓ Picked / a ring and Installing / a clock and Waiting in line."""
+        removing = pill.entry.installed is not None
+        words = {"pick": "Select" if removing else "+ Pick", "picked": "✓ Selected" if removing else "✓ Picked",
+                 "run": "Removing" if removing else "Installing", "wait": "Waiting in line"}
+        pill.lbl.set_text(words.get(state, ""))
+        pill.mark.set_state(state, self._job_frac(pill.entry))
+        pill.mark.set_visible(state in ("run", "wait"))
+        pill.set_sensitive(state in ("pick", "picked"))
+        pill.set_tooltip_text("Select it - remove several at once" if removing and state == "pick" else
+                              "Selected - click to take it out" if removing and state == "picked" else
+                              self._mark_tip(state))
+        (pill.get_style_context().add_class if removing else pill.get_style_context().remove_class)("rm")
+        for w, cls in ((pill, "on"), (pill.card, "rm-picked" if removing else "picked")):
+            ctx = w.get_style_context()
+            (ctx.add_class if state == "picked" else ctx.remove_class)(cls)
+
+    # ------------------------------------------------------------ picking several (user 12-15)
+    def _job_of(self, e: Entry, action: str = "install"):
+        for j in ([self.installer.current] if self.installer.current else []) + self.installer.waiting():
+            if j.entry.key == e.key and j.action == action:
+                return j
+        return None
+
+    def _job_frac(self, e: Entry):
+        j = self._job_of(e)
+        return getattr(j, "frac", 0.0) if j is not None else 0.0
+
+    def _mark_state(self, e: Entry):
+        from plundergear.cargo_float import PICK, PICKED, RUN, WAIT
+        j = self._job_of(e)
+        if j is not None:
+            return RUN if j.state == "running" else WAIT
+        if e.installed is not None:
+            if not self._installed_view():
+                return None
+            j = self._job_of(e, "remove")
+            if j is not None:
+                return RUN if j.state == "running" else WAIT
+            return PICKED if e.key in self.rm_picks else PICK
+        return PICKED if e.key in self.picks else PICK
+
+    def _installed_view(self) -> bool:
+        return bool(getattr(self, "installed_btn", None) and self.installed_btn.get_active())
+
+    # ------------------------------------------------------------ removing several (user 12-15)
+    def rm_list(self) -> List[Entry]:
+        return list(self.rm_picks.values())
+
+    def rm_source_text(self, e: Entry) -> str:
+        return source_label(e.installed) if e.installed is not None else ""
+
+    def toggle_rm(self, e: Entry):
+        if e.installed is None or self._job_of(e, "remove") is not None:
+            return
+        if e.key in self.rm_picks:
+            del self.rm_picks[e.key]
+        else:
+            self.rm_picks[e.key] = e
+        self._marks_changed(e.key)
+        self.rm_tray.refresh()
+
+    def clear_rm(self):
+        keys = list(self.rm_picks)
+        self.rm_picks.clear()
+        for k in keys:
+            self._marks_changed(k)
+        self.rm_tray.refresh()
+
+    def remove_selected(self):
+        """Remove all: one window lists them, each with its own "also what it brought along", and one box for all."""
+        items = [e for e in self.rm_list() if e.installed is not None]
+        if not items:
+            return
+        win = self._parent()
+        if win is not None and win.get_window() is not None:
+            win.get_window().set_cursor(Gdk.Cursor.new_from_name(win.get_display(), "progress"))
+
+        def work():
+            found = [(e, e.installed, _brought_along(e.installed)) for e in items]
+            GLib.idle_add(self._ask_remove_many, found)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ask_remove_many(self, found):
+        win = self._parent()
+        if win is not None and win.get_window() is not None:
+            win.get_window().set_cursor(None)
+        n = len(found)
+        field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        boxes, ticks = [], []
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for e, src, extra in found:
+            row = Gtk.Box(spacing=12)
+            row.get_style_context().add_class("rm-row")
+            ic = entry_icon(e, 36)
+            ic.set_valign(Gtk.Align.START)
+            row.pack_start(ic, False, False, 0)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+            col.pack_start(_label(e.name, "pick-row-name"), False, False, 0)
+            text = _brought_text(src, extra, short=True)
+            cb = None
+            if text:
+                cb = Gtk.CheckButton(label=text)
+                cb.get_child().set_line_wrap(True)
+                cb.get_child().set_max_width_chars(56)
+                if extra:
+                    cb.set_tooltip_text(", ".join(x for x, _b in extra[:40]) + (" …" if len(extra) > 40 else ""))
+                col.pack_start(cb, False, False, 0)
+                boxes.append(cb)
+            else:
+                col.pack_start(_label(source_label(src), "card-note"), False, False, 0)
+            ticks.append(cb)
+            row.pack_start(col, True, True, 0)
+            rows.pack_start(row, False, False, 0)
+        if len(boxes) > 1:                       # one box for all of them (user 12-15)
+            every = Gtk.CheckButton(label="Also remove what they brought along - for all of them")
+            every.get_style_context().add_class("rm-all")
+            every.set_halign(Gtk.Align.START)
+            every.get_child().set_line_wrap(True)
+            every.get_child().set_max_width_chars(56)
+            busy = {"on": False}
+
+            def all_toggled(b):
+                if busy["on"]:
+                    return
+                busy["on"] = True
+                b.set_inconsistent(False)
+                for x in boxes:
+                    x.set_active(b.get_active())
+                busy["on"] = False
+
+            def one_toggled(_b):
+                if busy["on"]:
+                    return
+                busy["on"] = True
+                on = sum(x.get_active() for x in boxes)
+                every.set_inconsistent(0 < on < len(boxes))
+                every.set_active(on == len(boxes))
+                busy["on"] = False
+            every.connect("toggled", all_toggled)
+            for x in boxes:
+                x.connect("toggled", one_toggled)
+            field.pack_start(every, False, False, 0)
+        # many programs: the list scrolls in a box of its own - the question, the box for all and the buttons
+        # stay in view, and the window never outgrows a small screen (user 12-15; the welcome window lesson)
+        _sw, sh = dialogs.workarea(self._parent())
+        k = theme.text_scale_now() / 100
+        small = sh < 650 * k                     # a small screen / big text: no row of icons, the list gets the rest
+        if small:                                # the window's own scroller takes it all: one scrollbar, not two
+            field.pack_start(rows, False, False, 0)
+        else:
+            lst = dialogs.FitScroller(rows, 600, int(max(150, min(460, sh - 380 * k))))
+            lst.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            lst.set_overlay_scrolling(False)
+            lst.get_style_context().add_class("settings-scroll")
+            field.pack_start(lst, True, True, 0)
+        from plundergear.cargo_float import icon_stack
+        pics = Gtk.Box(spacing=0, halign=Gtk.Align.CENTER)
+        pics.pack_start(icon_stack([entry_icon(e, 40) for e, _s, _x in found[:5]], 8), False, False, 0)
+        if n > 5:
+            more = _label(f"+{n - 5}", "pick-more")
+            more.set_margin_start(6)
+            pics.pack_start(more, False, False, 0)
+        ok, _ = dialogs.ask(self._parent(), None if small else pics,
+                            f"Remove {n} programs?" if n > 1 else f"Remove {found[0][0].name}?",
+                            "Your own files and settings stay.", ok=f"Remove all {n}" if n > 1 else "Remove",
+                            danger=True, field=field)
+        if not ok:
+            return
+        self.rm_picks.clear()
+        for (e, src, _x), cb in zip(found, ticks):
+            job = Job("remove", e, src)
+            job.with_deps = bool(cb is not None and cb.get_active())
+            self.installer.add(job)
+        self.rm_tray.refresh()
+        self._refresh_view()
+
+    @staticmethod
+    def _mark_tip(state: str) -> str:
+        return {"pick": "Pick it - install several at once", "picked": "Picked - click to take it out",
+                "run": "Installing", "wait": "Waiting in line"}.get(state, "")
+
+    def picks_list(self) -> List[Entry]:
+        return list(self.picks.values())
+
+    def icon_for(self, e: Entry, px: int) -> Gtk.Widget:
+        return entry_icon(e, px)
+
+    def pick_source_text(self, e: Entry) -> str:
+        src = self._picked_source.get(e.key) or e.best_source()
+        return source_label(src) if src is not None else ""
+
+    def toggle_pick(self, e: Entry, ask: bool = True):
+        if self._job_of(e) is not None or e.installed is not None:
+            return
+        if e.key in self.picks:
+            del self.picks[e.key]
+        else:
+            if ask and e.key not in self._picked_source:
+                src = self._ask_pick_source(e)
+                if src is False:
+                    return                       # the window was closed: not picked
+                if src is not None:
+                    self._picked_source[e.key] = src
+            self.picks[e.key] = e
+        self._marks_changed(e.key)
+        if self.stack.get_visible_child_name() == "detail":
+            self._refresh_view()                 # its page's Pick button
+        self.pick_tray.refresh()
+        self._update_top_btn()
+
+    def _ask_pick_source(self, e: Entry):
+        """No official Arch package but several other ways (AUR, Flathub, GitHub): which one to pick (user 12-15).
+        Returns the source, None (nothing to ask) or False (closed)."""
+        if any(s.kind == "pacman" for s in e.sources):
+            return None
+        best = e.best_source()
+        kinds = []
+        for s in sorted(e.sources, key=cargo_index.source_rank):
+            if s.kind not in [k.kind for k in kinds]:
+                kinds.append(best if best is not None and best.kind == s.kind else s)
+        if len(kinds) < 2:
+            return None
+        if best in kinds:                        # the recommended one first, ticked
+            kinds.remove(best)
+            kinds.insert(0, best)
+        choices = [dialogs.Choice(SOURCE_HEAD.get(s.kind, (SOURCE_LABEL.get(s.kind, s.kind), ""))[0],
+                                  SOURCE_WHY.get(s.kind, ""), _source_logo(s.kind, 56, s.repo),
+                                  tag="RECOMMENDED" if i == 0 else "")
+                   for i, s in enumerate(kinds)]
+        ok, which = dialogs.ask(self._parent(), entry_icon(e, 64), f"Where should {e.name} come from?",
+                                "It has no official Arch package. The recommended way is picked - choose another "
+                                "if you like.", ok="Pick it", choices=choices, default=0)
+        return kinds[which] if ok else False
+
+    def clear_picks(self):
+        keys = list(self.picks)
+        self.picks.clear()
+        for k in keys:
+            self._marks_changed(k)
+        self.pick_tray.refresh()
+        if self.stack.get_visible_child_name() == "detail":
+            self._refresh_view()
+        self._update_top_btn()
+
+    def _marks_changed(self, key: str):
+        """The cards of this program redraw their Pick button (no page rebuild)."""
+        alive = []
+        for pill in self._marks.get(key, []):
+            if not isinstance(pill.get_toplevel(), Gtk.Window):
+                continue                         # a card of a page built over since
+            alive.append(pill)
+            st = self._mark_state(pill.entry)
+            if st is not None:
+                self._pill_look(pill, st)
+        self._marks[key] = alive
+
+    def install_picks(self):
+        """Install all: every pick in the line, in the order picked - the AUR ones ask their questions one by one."""
+        picks = self.picks_list()
+        self.picks.clear()
+        aur = []
+        for e in picks:
+            src = self._picked_source.get(e.key) or e.best_source()
+            if src is None:
+                continue
+            if src.kind == "aur":
+                aur.append((e, src))
+            else:
+                self._request_install(e, src)
+        for e in picks:
+            self._marks_changed(e.key)
+        self.pick_tray.refresh()
+        if aur:
+            def work():
+                got = [(e, src, cargo_index.aur_variants(src.name)) for e, src in aur]
+                GLib.idle_add(lambda: ([self._aur_variant_pick(*x) for x in got], False)[1])
+            threading.Thread(target=work, daemon=True).start()
+        self._update_top_btn()
+
     def _section(self, title: str, entries: List[Entry], note: str = ""):
-        head = Gtk.Box(spacing=10)
+        head = reflow.Flex(spacing=10, folded_spacing=2)      # a small window: the note under the title
         head.pack_start(_label(title, "section-title"), False, False, 0)
         if note:
-            head.pack_start(_label(note, "card-note"), False, False, 0)
+            head.pack_start(_soft_note(note), True, True, 0)
         self._target.pack_start(head, False, False, 0)
-        flow = self._flow()
+        flow = self._flow(True)
         for e in entries:
             flow.add(self._card(e))
         self._target.pack_start(flow, False, False, 0)
@@ -680,10 +1141,12 @@ class CargoPage:
     def _build_home(self):
         self._clear(self.home_box)
         self._parts_card()
-        self.home_box.pack_start(_label("Browse by category", "section-title"), False, False, 0)
+        self.home_box.pack_start(_label("Browse by category", "section-title", wrap=True), False, False, 0)
         groups = self.index.picks_by_category()
         flow = self._flow()
         flow.set_max_children_per_line(5)
+        flow.set_column_spacing(18)                 # more air between the cards (user 12-15)
+        flow.set_row_spacing(18)
         for key, title in catalog.CATEGORIES:
             picks = [e for e in groups.get(key) or [] if not e.hidden]
             if not picks:
@@ -693,18 +1156,31 @@ class CargoPage:
             btn.set_relief(Gtk.ReliefStyle.NONE)
             btn.get_style_context().add_class("app-card")
             btn.get_style_context().add_class("cat-card")
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            icons = Gtk.Box(spacing=8)
-            for e in self._card_picks(picks):
-                icons.pack_start(entry_icon(e, 36), False, False, 0)
-            box.pack_start(icons, False, False, 4)
-            box.pack_start(_label(title, "cat-name"), False, False, 0)
+            # user 12-15: the category's own picture first (pictures find the way faster), more air, the
+            # programs' icons small at the bottom next to the count
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            head = Gtk.Box(spacing=14)
+            pic = icons.lucide(catalog.CATEGORY_ICONS.get(key, "package"), 30)
+            pic.get_style_context().add_class("cat-icon")
+            pic.set_valign(Gtk.Align.CENTER)
+            head.pack_start(pic, False, False, 0)
+            cname = _label(title, "cat-name", wrap=True)    # a long name in a small window: two lines
+            cname.set_width_chars(8)
+            head.pack_start(cname, True, True, 0)
+            box.pack_start(head, False, False, 0)
             sub = _label(line, "app-summary", wrap=True, lines=2)
             sub.set_max_width_chars(26)
             box.pack_start(sub, False, False, 0)
+            foot = Gtk.Box(spacing=6)
+            foot.set_margin_top(6)
+            for e in self._card_picks(picks):
+                foot.pack_start(entry_icon(e, 22), False, False, 0)
             more = self.index.count_in_category(key)
-            count = f"{len(picks)} picks" + (f"  ·  {more} more" if more else "")
-            box.pack_start(_label(count, "cat-count"), False, False, 2)
+            n = len(picks) + more
+            count = _label(f"{n} programs", "cat-count")
+            count.set_tooltip_text(f"{len(picks)} picks" + (f"  ·  {more} more" if more else ""))
+            foot.pack_end(count, False, False, 0)
+            box.pack_end(foot, False, False, 0)
             btn.add(box)
             btn.connect("clicked", lambda _b, k=key: self.show_category(k))
             child = Gtk.FlowBoxChild()
@@ -785,11 +1261,7 @@ class CargoPage:
     def _back_button_home(self) -> Gtk.Button:
         """Back from the Installed / Updates lists to all programs (not everyone guesses that
         pressing the lit button again does it)."""
-        back = Gtk.Button(label="‹  Back")
-        back.get_style_context().add_class("chip")
-        back.set_halign(Gtk.Align.START)
-        back.connect("clicked", lambda *_: self._go_home())
-        return back
+        return icons.back_button("Back", self._go_home)
 
     def _go_home(self):
         self.installed_btn.set_active(False)
@@ -799,11 +1271,7 @@ class CargoPage:
         self.home_scroll.get_vadjustment().set_value(0)
 
     def _back_button(self, target: str) -> Gtk.Button:
-        back = Gtk.Button(label="‹  Back")
-        back.get_style_context().add_class("chip")
-        back.set_halign(Gtk.Align.START)
-        back.connect("clicked", lambda *_: self.stack.set_visible_child_name(target))
-        return back
+        return icons.back_button("Back", lambda: self.stack.set_visible_child_name(target))
 
     def show_category(self, key: str, scroll: float = 0.0):
         """The page comes at once (title + our picks); the longer 'More in...' list is added in small
@@ -828,13 +1296,12 @@ class CargoPage:
         flow = spin = None
         if more:
             total = self.index.count_in_category(key)
-            hd = Gtk.Box(spacing=10)
-            hd.pack_start(_label(f"More in {title}", "section-title"), False, False, 0)
+            hd = reflow.Flex(spacing=10, folded_spacing=2)
+            hd.pack_start(_label(f"More in {title}", "section-title", wrap=True), False, False, 0)
             if total > len(more):
-                hd.pack_start(_label(f"{len(more)} of {total} - search above to find the rest", "card-note"),
-                              False, False, 0)
+                hd.pack_start(_soft_note(f"{len(more)} of {total} - search above to find the rest"), True, True, 0)
             self.cat_box.pack_start(hd, False, False, 0)
-            flow = self._flow()
+            flow = self._flow(True)
             self.cat_box.pack_start(flow, False, False, 0)
             spin = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
             sp = Gtk.Spinner()
@@ -1015,6 +1482,7 @@ class CargoPage:
             self._search_for("installed")
             self._show_installed("")
         else:
+            self.clear_rm()                      # the selection belongs to the Installed list
             if getattr(self, "_search_scope", "all") == "installed":
                 self._search_for("all")
             self.stack.set_visible_child_name("home")
@@ -1107,8 +1575,7 @@ class CargoPage:
             sp = Gtk.Spinner()
             sp.start()
             self._aur_wait.pack_start(sp, False, False, 0)
-            self._aur_wait.pack_start(_label("Searching the AUR (community-made packages)…", "card-note"),
-                                      False, False, 0)
+            self._aur_wait.pack_start(_soft_note("Searching the AUR (community-made packages)…"), True, True, 0)
             self.results_box.pack_start(self._aur_wait, False, False, 0)
         # all packages
         pk = [e for e in self.index.search(q, all_packages=True, limit=400) if not e.is_app][:40]
@@ -1204,6 +1671,8 @@ class CargoPage:
 
     # ------------------------------------------------------------ detail
     def show_detail(self, e: Entry, keep_back: bool = False):
+        if self.lightbox.is_open():
+            self.lightbox.close()
         if not keep_back:
             self._back_to = self.stack.get_visible_child_name()
         self._detail_entry = e
@@ -1211,33 +1680,70 @@ class CargoPage:
         self._clear(box)
         box.pack_start(self._back_button(self._back_to), False, False, 0)
 
-        head = Gtk.Box(spacing=20)
-        head.pack_start(entry_icon(e, 96), False, False, 0)
-        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
-        t.pack_start(_label(e.name, "page-title"), False, False, 0)
-        if e.summary:
-            t.pack_start(_label(i18n.whole(e.summary), "page-sub", wrap=True), False, False, 0)
-        if e.developer:
-            t.pack_start(_label(i18n.made(lambda: i18n._("by {name}", name=e.developer)), "card-note"), False, False, 0)
-        head.pack_start(t, True, True, 0)
-        box.pack_start(head, False, False, 0)
-
-        # sources
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card.get_style_context().add_class("card")
-        card.pack_start(_label("WHERE IT COMES FROM", "card-title"), False, False, 0)
+        # user 12-15: a hero on top - the icon, the name, what it is, and the buttons right there (no scrolling)
         best = e.best_source()
-        group = None
-        # what is ticked: the source being installed / installed from, else the user's own
-        # last pick for this program (a redraw during an install must not jump back to "recommended")
         job = self.installer.find(e)
         remembered = self._picked_source.get(e.key)
         self._chosen = ((job.source if job else None) or e.installed
                         or (remembered if remembered in e.sources else None) or best)
+        hero = reflow.Flex(spacing=24, folded_spacing=18)
+        hero_frame = Gtk.Box()                    # the look on a box around the Flex (it measures children only)
+        hero_frame.get_style_context().add_class("detail-hero")
+        hero_frame.pack_start(hero, True, True, 0)
+        who = Gtk.Box(spacing=22)
+        win = self._parent()
+        narrow = win is not None and win.get_style_context().has_class("pg-narrow")
+        icon = entry_icon(e, 64 if narrow else 104)          # a small window: a smaller icon, still beside the name
+        if narrow:
+            who.set_spacing(14)
+        icon.get_style_context().add_class("detail-icon")
+        icon.set_valign(Gtk.Align.CENTER)
+        icon.set_halign(Gtk.Align.START)
+        who.pack_start(icon, False, False, 0)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+        name = _label(e.name, "detail-name", wrap=True)
+        name.set_width_chars(8)
+        t.pack_start(name, False, False, 0)
+        if e.summary:
+            sub = _label(i18n.whole(e.summary), "detail-sub", wrap=True)
+            sub.set_width_chars(8)
+            t.pack_start(sub, False, False, 0)
+        meta = Gtk.Box(spacing=6)               # the sources' badges: short, one row fits any window
+        meta.set_margin_top(6)
+        kinds = []
+        for src in e.sources:
+            if src.kind not in kinds:
+                kinds.append(src.kind)
+                meta.pack_start(_badge(src.kind, e.installed is not None and e.installed.kind == src.kind,
+                                       source_label(src) if src.kind == "pacman" else ""), False, False, 0)
+        t.pack_start(meta, False, False, 0)
+        if e.developer:
+            dev = _label(i18n.made(lambda: i18n._("by {name}", name=e.developer)), "detail-dev")
+            dev.set_ellipsize(Pango.EllipsizeMode.END)
+            dev.set_width_chars(6)
+            t.pack_start(dev, False, False, 0)
+        who.pack_start(t, True, True, 0)
+        hero.pack_start(who, True, True, 0)
+        actions = self._detail_actions(e)
+        actions.set_valign(Gtk.Align.CENTER)
+        hero.pack_end(actions, False, False, 0)
+        box.pack_start(hero_frame, False, False, 0)
+
+        # sources: no box around them, each way a card with a round choice mark
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.pack_start(_label("WHERE IT COMES FROM", "card-title"), False, False, 0)
+        group = None
+        # what is ticked (set above): the source being installed / installed from, else the user's own
+        # last pick for this program (a redraw during an install must not jump back to "recommended")
         # one card per source, side by side (a lit border = the one Install uses)
-        opts = Gtk.Box(spacing=12, homogeneous=len(e.sources) <= 3)
-        if len(e.sources) > 3:
-            opts.set_orientation(Gtk.Orientation.VERTICAL)
+        # side by side when there is room, under each other in a small window (user 12-15)
+        opts = Gtk.FlowBox()
+        opts.set_selection_mode(Gtk.SelectionMode.NONE)
+        opts.set_homogeneous(True)
+        opts.set_min_children_per_line(1)
+        opts.set_max_children_per_line(min(3, len(e.sources)))
+        opts.set_column_spacing(12)
+        opts.set_row_spacing(12)
         for s in e.sources:
             rb = Gtk.RadioButton.new_from_widget(group)
             group = group or rb
@@ -1258,7 +1764,14 @@ class CargoPage:
             hl.set_markup(f'<span foreground="{colour}">{GLib.markup_escape_text(head)}</span>')
             hl.get_style_context().add_class("src-head")
             hl.set_line_wrap(True)
+            hl.set_width_chars(10)
+            hl.set_max_width_chars(18)
             top.pack_start(hl, True, True, 0)
+            from plundergear.cargo_float import SelDot
+            dot = SelDot()
+            dot.set_valign(Gtk.Align.START)
+            top.pack_end(dot, False, False, 0)
+            rb.connect("toggled", lambda b, d=dot: d.set_on(b.get_active()))
             inner.pack_start(top, False, False, 0)
             tags = Gtk.Box(spacing=6)
             if s is best:
@@ -1271,7 +1784,9 @@ class CargoPage:
                 inner.pack_start(tags, False, False, 0)
             ver = s.version.split(":", 1)[-1]          # no pacman epoch ("1:") on screen
             line = s.name + (f"  ·  {ver}" if ver else "") + (f"  ·  {human_size(s.size)}" if s.size else "")
-            nl = _label(line, "card-value-sm", wrap=True)
+            nl = _label(line, "src-pkg", wrap=True)
+            nl.set_width_chars(12)
+            nl.set_max_width_chars(26)
             inner.pack_start(nl, False, False, 0)
             note = SOURCE_WHY.get(s.kind, SOURCE_TEXT.get(s.kind, ""))
             if owner and owner != "Arch":
@@ -1279,31 +1794,48 @@ class CargoPage:
                         else f"Built by {owner} ({s.repo}), updated with your system.")
             if s.kind == "aur" and s.votes:
                 note += f"  {s.votes} votes."
-            inner.pack_start(_label(note, "card-note", wrap=True), False, False, 0)
+            nt = _label(note, "card-note", wrap=True)
+            nt.set_width_chars(12)
+            nt.set_max_width_chars(26)
+            inner.pack_start(nt, False, False, 0)
             rb.add(inner)
             rb.set_active(s is self._chosen)
+            dot.set_on(s is self._chosen)
             rb.set_sensitive(job is None)          # while it installs, the choice can't change anything
             rb.connect("toggled", lambda b, src=s, key=e.key: b.get_active() and self._pick_source(key, src))
-            opts.pack_start(rb, True, True, 0)
+            fc = Gtk.FlowBoxChild()
+            fc.set_can_focus(False)
+            fc.add(rb)
+            opts.add(fc)
         card.pack_start(opts, False, False, 0)
         if e.pick and e.pick.note:
             card.pack_start(_label(e.pick.note, "card-note", wrap=True), False, False, 0)
-        actions = self._detail_actions(e)
-        card.pack_start(actions, False, False, 6)
         box.pack_start(card, False, False, 0)
 
         if e.screenshots:
-            box.pack_start(self._screenshot_strip(e), False, False, 0)
+            shots = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            shots.pack_start(_label("SCREENSHOTS", "card-title"), False, False, 0)
+            shots.pack_start(self._screenshot_strip(e), False, False, 0)
+            box.pack_start(shots, False, False, 0)
 
         if e.description:
-            d = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            d.get_style_context().add_class("card")
-            d.pack_start(_label("ABOUT", "card-title"), False, False, 0)
-            d.pack_start(_label(i18n.whole(e.description), "app-desc", wrap=True), False, False, 0)
+            d = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            d.pack_start(_label("ABOUT THIS PROGRAM", "card-title"), False, False, 0)
+            desc = _label(i18n.whole(e.description), "app-desc", wrap=True)
+            desc.set_max_width_chars(90)              # a comfortable line length on a wide window
+            d.pack_start(desc, False, False, 0)
             if e.homepage:
-                link = Gtk.LinkButton.new_with_label(e.homepage, "Website")
+                link = Gtk.Button()
+                inner = Gtk.Box(spacing=8)
+                inner.pack_start(icons.lucide("globe", 16), False, False, 0)
+                inner.pack_start(Gtk.Label(label="Website"), False, False, 0)
+                link.add(inner)
+                link.get_style_context().add_class("chip")
+                link.get_style_context().add_class("web-chip")
+                link.set_tooltip_text(e.homepage)
                 link.set_halign(Gtk.Align.START)
-                d.pack_start(link, False, False, 0)
+                link.connect("clicked", lambda *_a, u=e.homepage: Gtk.show_uri_on_window(self._parent(), u, 0))
+                d.pack_start(link, False, False, 4)
             box.pack_start(d, False, False, 0)
         box.show_all()
         self.stack.set_visible_child_name("detail")
@@ -1311,11 +1843,14 @@ class CargoPage:
 
     # ------------------------------------------------------------ install / remove
     def _pick_source(self, key: str, src: SourceRef):
+        """Its page's source cards: also what a pick installs (user 12-15: Pick, then Flathub -> Flathub)."""
         self._chosen = src
         self._picked_source[key] = src
+        if key in self.picks:
+            self.pick_tray.refresh()
 
     def _detail_actions(self, e: Entry) -> Gtk.Widget:
-        actions = Gtk.Box(spacing=10)
+        actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)   # the hero's right side
         job = self.installer.find(e)
         inst = e.installed
         if job is not None:
@@ -1332,7 +1867,7 @@ class CargoPage:
             if launcher is not None:
                 op = Gtk.Button(label="Open")
                 op.get_style_context().add_class("accent")
-                op.get_style_context().add_class("big-action")
+                op.get_style_context().add_class("hero-action")
                 op.connect("clicked", lambda *_: self._open(launcher))
                 actions.pack_start(op, False, False, 0)
             upd = self._update_of(e)
@@ -1345,15 +1880,28 @@ class CargoPage:
             # (installed + where from: the source card above says it with its INSTALLED tag)
             rm = Gtk.Button(label="Remove")
             rm.get_style_context().add_class("danger")
-            rm.get_style_context().add_class("big-action")
+            rm.get_style_context().add_class("hero-action")
             rm.connect("clicked", lambda *_: self._ask_remove(e, inst))
             actions.pack_start(rm, False, False, 0)
         else:
             install = Gtk.Button(label="Install")
             install.get_style_context().add_class("accent")
-            install.get_style_context().add_class("big-action")
+            install.get_style_context().add_class("hero-action")
             install.connect("clicked", lambda *_: self._request_install(e, self._chosen))
             actions.pack_start(install, False, False, 0)
+            # or with others, all at once (user 12-15)
+            on = e.key in self.picks
+            pk = Gtk.Button(label="✓ Picked" if on else "+ Pick")
+            pk.get_style_context().add_class("chip")
+            pk.get_style_context().add_class("hero-action")
+            if on:
+                pk.get_style_context().add_class("picked-chip")
+            pk.set_tooltip_text("Picked - click to take it out" if on else
+                                "Pick it with others and install them all at once")
+            # its page already shows where it comes from: that one is picked, no question
+            pk.connect("clicked", lambda *_: (self._chosen and self._picked_source.__setitem__(e.key, self._chosen),
+                                              self.toggle_pick(e, ask=False)))
+            actions.pack_start(pk, False, False, 0)
         return actions
 
     def _open(self, launcher: Gio.DesktopAppInfo):
@@ -1436,7 +1984,6 @@ class CargoPage:
             rb.get_style_context().add_class("variant-card")
             first = first or rb
             row = Gtk.Box(spacing=14)
-            from plundergear import icons
             img = icons.theme_image(icon, Gtk.IconSize.LARGE_TOOLBAR)
             img.set_pixel_size(22)
             img.get_style_context().add_class("variant-badge")
@@ -1480,26 +2027,16 @@ class CargoPage:
         return False
 
     def _helper_queued(self) -> bool:
-        return any(j.source.name in ("yay", "yay-bin", "paru", "paru-bin") for j in self.installer.waiting())
+        cur = [self.installer.current] if self.installer.current else []
+        return any(j.source is not None and j.source.name in ("yay", "yay-bin", "paru", "paru-bin")
+                   for j in self.installer.waiting() + cur)
 
     def _ask_remove(self, e: Entry, src: SourceRef):
         # what it brought along and nothing else needs (pacman -Rs would take those too) - offered, not ticked
-        extra = []
-        if src.kind in ("pacman", "aur"):
-            try:
-                out = subprocess.run(["pacman", "-Rsp", "--print-format", "%n %s", src.name], capture_output=True,
-                                     text=True, timeout=20, env={**os.environ, "LC_ALL": "C"}).stdout
-                extra = [l.split() for l in out.splitlines() if len(l.split()) == 2 and l.split()[0] != src.name]
-            except (OSError, subprocess.SubprocessError):
-                extra = []
+        extra = _brought_along(src)
         box = None
-        if extra or src.kind == "flatpak":
-            if extra:
-                size = sum(int(b) for _n, b in extra if b.isdigit())
-                text = (f"Also remove what it brought along ({len(extra)} package{'s' if len(extra) > 1 else ''}, "
-                        f"{human_size(size)} - nothing else uses {'them' if len(extra) > 1 else 'it'})")
-            else:
-                text = "Also remove the Flatpak parts no app uses any more"
+        text = _brought_text(src, extra)
+        if text:
             box = Gtk.CheckButton(label=text)
             box.set_active(False)
             box.set_halign(Gtk.Align.CENTER)
@@ -1535,115 +2072,6 @@ class CargoPage:
                 self._show_results(self._last_query)
             self.results_scroll.get_vadjustment().set_value(adj)
 
-    # ------------------------------------------------------------ the queue bar
-    def _build_queue_bar(self) -> Gtk.Widget:
-        self.qbar = Gtk.Revealer()
-        self.qbar.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
-        self.qbar.set_transition_duration(150)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        outer.get_style_context().add_class("queue-bar")
-        row = Gtk.Box(spacing=10)
-        self.q_icon = Gtk.Box()
-        row.pack_start(self.q_icon, False, False, 0)
-        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.q_title = _label("", "app-name")
-        self.q_title.set_ellipsize(Pango.EllipsizeMode.END)      # a long name never widens the window (user 12-10)
-        self.q_step = _label("", "card-note")
-        self.q_step.set_line_wrap(True)
-        texts.pack_start(self.q_title, False, False, 0)
-        texts.pack_start(self.q_step, False, False, 0)
-        self.q_progress = Gtk.ProgressBar()
-        self.q_progress.get_style_context().add_class("queue-progress")
-        texts.pack_start(self.q_progress, False, False, 2)
-        row.pack_start(texts, True, True, 0)
-        self.q_waiting = _label("", "pill dim")
-        self.q_waiting.set_valign(Gtk.Align.CENTER)
-        row.pack_start(self.q_waiting, False, False, 0)
-        self.q_details = Gtk.ToggleButton(label="Details")
-        self.q_details.get_style_context().add_class("chip")
-        self.q_details.set_valign(Gtk.Align.CENTER)
-        self.q_details.connect("toggled", lambda b: self.q_log_rev.set_reveal_child(b.get_active()))
-        row.pack_start(self.q_details, False, False, 0)
-        self.q_cancel = Gtk.Button(label="Stop")
-        self.q_cancel.get_style_context().add_class("chip")
-        self.q_cancel.set_valign(Gtk.Align.CENTER)
-        self.q_cancel.connect("clicked", lambda *_: self.installer.cancel_current())
-        row.pack_start(self.q_cancel, False, False, 0)
-        self.q_close = Gtk.Button(label="Close")
-        self.q_close.get_style_context().add_class("chip")
-        self.q_close.set_valign(Gtk.Align.CENTER)
-        self.q_close.connect("clicked", lambda *_: self.qbar.set_reveal_child(False))
-        row.pack_start(self.q_close, False, False, 0)
-        outer.pack_start(row, False, False, 0)
-
-        self.q_log_rev = Gtk.Revealer()
-        self.q_log = Gtk.TextView()
-        self.q_log.set_editable(False)
-        self.q_log.set_cursor_visible(False)
-        self.q_log.set_monospace(True)
-        for side in ("left", "right", "top", "bottom"):
-            getattr(self.q_log, f"set_{side}_margin")(10)
-        self.q_log.get_style_context().add_class("queue-log")
-        sc = Gtk.ScrolledWindow()
-        sc.set_size_request(-1, 200)
-        sc.set_overlay_scrolling(False)
-        sc.add(self.q_log)
-        self.q_log_scroll = sc
-        self.q_log_rev.add(sc)
-        outer.pack_start(self.q_log_rev, False, False, 0)
-        self.qbar.add(outer)
-        self._hide_timer = 0
-        return self.qbar
-
-    def _set_icon(self, e: Entry):
-        for c in self.q_icon.get_children():
-            self.q_icon.remove(c)
-        img = entry_icon(e, 40)
-        img.show()
-        self.q_icon.add(img)
-
-    def _set_result(self, ok: bool):
-        """Finished: a big round tick (or a cross) where the job's icon was - seen at a glance."""
-        for c in self.q_icon.get_children():
-            self.q_icon.remove(c)
-        badge = Gtk.DrawingArea()
-        badge.set_size_request(44, 44)
-        badge.set_valign(Gtk.Align.CENTER)
-
-        def draw(_w, cr):
-            import math
-            col = theme.P["accent"] if ok else theme.P["danger"]
-            r, g, b = (int(col[i:i + 2], 16) / 255 for i in (1, 3, 5))
-            cr.set_source_rgba(r, g, b, 0.22)                # soft glow
-            cr.arc(22, 22, 21, 0, 2 * math.pi)
-            cr.fill()
-            cr.set_source_rgb(r, g, b)
-            cr.arc(22, 22, 16, 0, 2 * math.pi)
-            cr.fill()
-            cr.set_source_rgb(*(int(theme.P["on_accent"][i:i + 2], 16) / 255 for i in (1, 3, 5)))
-            cr.set_line_width(3.2)
-            cr.set_line_cap(1)
-            cr.set_line_join(1)
-            if ok:
-                cr.move_to(14.5, 22.5)
-                cr.line_to(19.5, 27.5)
-                cr.line_to(29.5, 16.5)
-            else:
-                cr.move_to(16, 16)
-                cr.line_to(28, 28)
-                cr.move_to(28, 16)
-                cr.line_to(16, 28)
-            cr.stroke()
-            return False
-        badge.connect("draw", draw)
-        badge.show()
-        self.q_icon.add(badge)
-
-    def _update_waiting(self):
-        n = len(self.installer.waiting())
-        self.q_waiting.set_text(f"{n} more waiting" if n else "")
-        self.q_waiting.set_visible(bool(n))
-
     # listener (main thread)
     def _tell(self):
         for cb in list(self.listeners):
@@ -1653,31 +2081,19 @@ class CargoPage:
                 print("listener:", e)
 
     def queue_changed(self):
-        self._update_waiting()
+        self.job_card.queue_changed()
         self._tell()
 
     def job_started(self, job: Job):
         if self._hide_timer:
             GLib.source_remove(self._hide_timer)
             self._hide_timer = 0
-        self._set_icon(job.entry)
-        self.q_title.set_text(job.title)
-        self.q_step.set_text("Getting ready")
         if job.action == "update":
             from plundergear import tray_update
             tray_update._app_done.clear()           # a new run: nothing of it is in yet
             tray_update.app_progress("Getting ready", 0.0)
-        self.q_step.get_style_context().remove_class("bad")
-        self.q_progress.set_fraction(0.0)
-        self.q_progress.show()
-        self.q_cancel.show()
-        self.q_close.hide()
-        self.q_log.get_buffer().set_text("")
-        self._update_waiting()
-        self.qbar.show_all()
-        self.q_close.hide()
-        self._update_waiting()
-        self.qbar.set_reveal_child(True)
+        self.job_card.start(job)
+        self._marks_changed(job.entry.key)
         self._refresh_view()
         self._tell()
 
@@ -1687,12 +2103,9 @@ class CargoPage:
         if job.action == "update":         # the panel widget shows it too (user 12-01)
             from plundergear import tray_update
             tray_update.app_progress(text, frac)
-        if text:
-            self.q_step.set_text(text)
-        if frac is not None:
-            self.q_progress.set_fraction(max(0.0, min(1.0, frac)))
-        elif text == "Downloading":
-            self.q_progress.pulse()
+        self.job_card.step_to(job, text, frac)
+        if job.action == "install":
+            self._marks_changed(job.entry.key)     # the card's ring fills too
 
     def job_log(self, job: Job, line: str):
         if job.action == "update":         # a package went in: the lists fade it out (user 12-09)
@@ -1704,14 +2117,7 @@ class CargoPage:
                 tray_update.app_progress(done=name)
                 for cb in list(getattr(self, "updated_hooks", [])):
                     cb(job, name)
-        buf = self.q_log.get_buffer()
-        buf.insert(buf.get_end_iter(), line + "\n")
-        if buf.get_line_count() > 2000:
-            start = buf.get_start_iter()
-            buf.delete(start, buf.get_iter_at_line(buf.get_line_count() - 2000))
-        if self.q_log_rev.get_reveal_child():
-            adj = self.q_log_scroll.get_vadjustment()
-            GLib.idle_add(lambda: adj.set_value(adj.get_upper()) and False)
+        self.job_card.add_log(line)
 
     def system_changed(self, kinds):
         """Something else installed or removed programs (or Proton): what is installed is read again, every page
@@ -1756,10 +2162,8 @@ class CargoPage:
             # new program lists / pictures: read everything again (the cache sees the new files)
             self.stack.set_visible_child_name("loading")
             threading.Thread(target=self._load, daemon=True).start()
-            self._set_result(True)
-            self.q_title.set_text("PlunderGear parts installed" if job.entry.key == "plundergear-parts"
-                                  else "Flathub is ready")
-            self.q_step.set_text("Reading the program lists again…")
+            self.job_card.finish(job, True, "PlunderGear parts installed" if job.entry.key == "plundergear-parts"
+                                 else "Flathub is ready", "Reading the program lists again…")
             return
         self.index.refresh_installed()
         if job.action == "sources" or (job.action == "firstaid" and ("cachyos" in job.target)):
@@ -1806,13 +2210,9 @@ class CargoPage:
             done_text["fix"] = job.message
         elif job.action == "fix" and job.fix and job.fix.flatpak and not (job.fix.packages or job.fix.actions):
             done_text["fix"] = "Switch them on in the game's launch options, as usual."
-        ctx = self.q_step.get_style_context()
         if job.state == "done":
-            self._set_result(True)
-            self.q_title.set_text(done_title.get(job.action, did).replace("✓ ", "", 1))
-            self.q_step.set_text(done_text.get(job.action, "Your own files and settings were kept."))
-            ctx.remove_class("bad")
-            self.q_progress.set_fraction(1.0)
+            self.job_card.finish(job, True, done_title.get(job.action, did).replace("✓ ", "", 1),
+                                 done_text.get(job.action, "Your own files and settings were kept."))
         else:
             failed = {"update": "The update did not finish", "clean": "The clean-up did not finish",
                       "mirrors": "The mirrors were not changed", "sources": "Not every change was made", "snapper-setup": "Snapshots were not switched on",
@@ -1820,12 +2220,8 @@ class CargoPage:
                       "config": "The settings file was not changed", "firmware": "The firmware was not updated",
                       "holds": "The drive changes did not finish", "tweaks": "Not every setting changed",
                       "firstaid": "It did not finish"}
-            self._set_result(False)
-            self.q_title.set_text(failed.get(job.action, didnt))
-            self.q_step.set_text(job.message)
-            ctx.add_class("bad")
-            self.q_progress.hide()
-        self._update_waiting()
+            self.job_card.finish(job, False, failed.get(job.action, didnt), job.message)
+        self._marks_changed(job.entry.key)
         self._refresh_view()
         self._tell()
 
@@ -1833,82 +2229,74 @@ class CargoPage:
         from plundergear import tray_update
         tray_update.touch_stamp()          # the PlunderGear Update widget looks again too (user 12-01)
         self._check_updates()
-        self.q_cancel.hide()
-        self.q_close.show()
-        self._update_waiting()
         # a success hides itself; a problem stays until closed
-        if not self.q_step.get_style_context().has_class("bad"):
+        if self.job_card.idle():
             self._hide_timer = GLib.timeout_add_seconds(8, self._auto_hide)
 
     def _auto_hide(self):
         self._hide_timer = 0
-        if not self.q_details.get_active():
-            self.qbar.set_reveal_child(False)
+        self.job_card.hide()
         return False
 
     # ------------------------------------------------------------ screenshots
     SHOT_H = 260
 
     def _screenshot_strip(self, e: Entry) -> Gtk.Widget:
-        row = Gtk.Box(spacing=12)
+        """The pictures in a row, each card exactly its picture's shape (user 12-15); a click opens the viewer."""
+        row = Gtk.Box(spacing=12, valign=Gtk.Align.START)
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         sc.set_overlay_scrolling(False)
-        sc.set_size_request(-1, self.SHOT_H + 26)
         sc.add(row)
-        for url in e.screenshots:
-            holder = Gtk.Button()
+        # a small window: smaller pictures, never wider than the page (user 12-15: every window size)
+        sw = self.stack.get_allocated_width()          # the stack is always laid out (a hidden page is not)
+        sw = sw if sw > 300 else 1100
+        side = max(32, (sw - self.DETAIL_MAX * theme.text_scale_now() / 100) / 2)
+        room = int(max(200, sw - 2 * side - 24))
+        h = min(self.SHOT_H, int(room * 9 / 16))
+        sc.set_size_request(-1, h + 18)
+        self._shot_files = [None] * len(e.screenshots)
+        for i, url in enumerate(e.screenshots):
+            holder = Gtk.Button(valign=Gtk.Align.START)
             holder.set_relief(Gtk.ReliefStyle.NONE)
             holder.get_style_context().add_class("shot")
-            holder.set_size_request(int(self.SHOT_H * 16 / 9), self.SHOT_H)
+            holder.set_size_request(int(h * 16 / 9), h)
             sp = Gtk.Spinner()
             sp.start()
             holder.add(sp)
             row.pack_start(holder, False, False, 0)
 
-            def work(url=url, holder=holder):
+            def work(url=url, holder=holder, i=i, files=self._shot_files):
                 f = fetch_shot(url)
                 pb = None
                 if f:
                     try:
-                        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(f, -1, self.SHOT_H, True)
+                        pb = shot_pixbuf(f, room, h)
                     except GLib.Error:
                         pb = None
-                GLib.idle_add(self._shot_ready, holder, pb, f)
+                GLib.idle_add(self._shot_ready, holder, pb, f, i, files)
 
             threading.Thread(target=work, daemon=True).start()
         return sc
 
-    def _shot_ready(self, holder, pb, f):
+    def _shot_ready(self, holder, pb, f, i, files):
         for c in holder.get_children():
             holder.remove(c)
         if pb is None:
             holder.hide()
             return False
-        holder.set_size_request(pb.get_width(), pb.get_height())
-        img = Gtk.Image.new_from_pixbuf(pb)
+        files[i] = f
+        holder.set_size_request(pb.get_width(), pb.get_height())     # the card is the picture's own shape
+        img = Gtk.Image.new_from_surface(_rounded(pb, 12))      # soft corners (user 12-15)
         img.show()
         holder.add(img)
-        holder.connect("clicked", lambda *_: self._show_big(f))
+        holder.connect("clicked", lambda *_: self._show_big(files, i))
         return False
 
-    def _show_big(self, f: str):
-        """The screenshot large, over the window; a click or Esc closes it."""
-        parent = self._parent()
-        w = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        w.set_transient_for(parent)
-        w.set_modal(True)
-        w.set_decorated(False)
-        w.get_style_context().add_class("shot-view")
-        mw, mh = (parent.get_size() if parent else (1280, 800))
-        try:
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(f, int(mw * 0.92), int(mh * 0.92), True)
-        except GLib.Error:
+    def _show_big(self, files, i: int):
+        """The picture large over the page, the page dimmed behind it; arrows / Left Right step between the
+        pictures, a click beside it or Esc closes it (user 12-15)."""
+        shots = [f for f in files if f]
+        if not shots or files[i] is None:
             return
-        ev = Gtk.EventBox()
-        ev.add(Gtk.Image.new_from_pixbuf(pb))
-        ev.connect("button-press-event", lambda *_: w.destroy())
-        w.connect("key-press-event", lambda _w, k: k.keyval == Gdk.KEY_Escape and w.destroy())
-        w.add(ev)
-        w.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
-        w.show_all()
+        self.lightbox.open(shots, shots.index(files[i]))

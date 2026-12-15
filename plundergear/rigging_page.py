@@ -64,11 +64,8 @@ def _label(text, css="", wrap=False, xalign=0.0):
 
 
 def _card(*classes, vertical=True, spacing=12) -> Gtk.Box:
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL, spacing=spacing)
-    for c in ("card",) + classes:
-        if c:
-            box.get_style_context().add_class(c)
-    return box
+    from plundergear import reflow
+    return reflow.card_box(classes, vertical, spacing)
 
 
 def _button(text, css="chip", cb=None, sensitive=True, icon=None) -> Gtk.Button:

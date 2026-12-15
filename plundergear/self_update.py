@@ -99,6 +99,36 @@ def check() -> Optional[dict]:
     return info
 
 
+NOTES_CACHE = CACHE.with_name("app-notes.json")
+
+
+def all_notes() -> List[dict]:
+    """Every release's Captain's Log, newest first: [{version, notes, date, url}] (user 12-15: Settings opens it
+    any time). GitHub once, then what it said last time when it can't be reached."""
+    try:
+        req = urllib.request.Request(api_base() + "?per_page=30", headers={
+            "Accept": "application/vnd.github+json", "User-Agent": "PlunderGear-update-check"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.load(resp)
+        out = [{"version": str(r.get("tag_name") or "").lstrip("v"), "notes": str(r.get("body") or ""),
+                "date": str(r.get("published_at") or "")[:10], "url": str(r.get("html_url") or "")}
+               for r in data if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")
+               and _key(str(r.get("tag_name") or ""))]
+        out.sort(key=lambda r: _key(r["version"]), reverse=True)
+        try:
+            NOTES_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            NOTES_CACHE.write_text(json.dumps(out))
+        except OSError:
+            pass
+        return out
+    except (urllib.error.URLError, OSError, ValueError, TypeError):
+        try:
+            got = json.loads(NOTES_CACHE.read_text())
+            return got if isinstance(got, list) else []
+        except (OSError, ValueError):
+            return []
+
+
 def cached() -> Optional[dict]:
     """What the last look found - only while it is still newer than this copy (after an update it isn't)."""
     try:

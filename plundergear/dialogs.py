@@ -15,10 +15,11 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 
 class Choice:
-    def __init__(self, title: str, text: str, picture: Gtk.Widget):
+    def __init__(self, title: str, text: str, picture: Gtk.Widget, tag: str = ""):
         self.title = title
         self.text = text
         self.picture = picture
+        self.tag = tag                  # a small badge under the title ("RECOMMENDED", user 12-15)
 
 
 PANEL_H = 48
@@ -193,6 +194,13 @@ def ask(parent: Optional[Gtk.Window], picture: Optional[Gtk.Widget], title: str,
             c.picture.set_halign(Gtk.Align.CENTER)
             inner.pack_start(c.picture, False, False, 2)
             inner.pack_start(_label(c.title, "po-choice-title"), False, False, 0)
+            if any(x.tag for x in choices):    # the same height in every card: the texts stay level
+                tag = _label(c.tag or "·", "src-tag")
+                tag.set_halign(Gtk.Align.CENTER)
+                tag.set_line_wrap(False)              # a badge is one word: never broken in two
+                if not c.tag:
+                    tag.set_opacity(0)
+                inner.pack_start(tag, False, False, 0)
             sub = _label(c.text, "po-choice-text")
             sub.set_max_width_chars(18)
             inner.pack_start(sub, False, False, 0)

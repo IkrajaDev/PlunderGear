@@ -15,7 +15,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from plundergear import reinstall as R  # noqa: E402
-from plundergear import reflow  # noqa: E402
+from plundergear import icons, reflow  # noqa: E402
 from plundergear.i18n import tr  # noqa: E402
 from plundergear.rigging_page import _button, _card, _label  # noqa: E402
 
@@ -324,7 +324,7 @@ class ReinstallPage:
 
     def _build_save(self):
         head = Gtk.Box(spacing=12)
-        head.pack_start(_button("‹  Back to the start", "chip", cb=lambda: self._go("")), False, False, 0)
+        head.pack_start(icons.back_button("Back to the start", lambda: self._go("")), False, False, 0)
         self.body.pack_start(head, False, False, 0)
         self.body.pack_start(self._steps_bar(), False, False, 0)
         if self.progs is None:
@@ -344,7 +344,7 @@ class ReinstallPage:
         foot = Gtk.Box(spacing=12)
         foot.pack_start(_label(self._summary(), "card-note"), True, True, 0)
         if self.step > 0:
-            foot.pack_start(_button("Back", "chip", cb=lambda: self._to_step(self.step - 1)), False, False, 0)
+            foot.pack_start(icons.back_button("Back", lambda: self._to_step(self.step - 1)), False, False, 0)
         if self.step < len(SAVE_STEPS) - 1:
             foot.pack_start(_button("Next  ›", "accent", cb=lambda: self._to_step(self.step + 1)), False, False, 0)
         self.body.pack_start(foot, False, False, 0)
@@ -762,7 +762,7 @@ class ReinstallPage:
     def _build_restore(self):
         head = Gtk.Box(spacing=12)
         if not self.restoring:
-            head.pack_start(_button("‹  Back to the start", "chip", cb=lambda: self._go("")), False, False, 0)
+            head.pack_start(icons.back_button("Back to the start", lambda: self._go("")), False, False, 0)
         self.body.pack_start(head, False, False, 0)
         bar = Gtk.Box(spacing=8)
         for i, title in enumerate(("Pick the file", "Password", "What comes back")):
