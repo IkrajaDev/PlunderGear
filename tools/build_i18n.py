@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "plundergear"
 DIR = SRC / "i18n"
 LANGS = ("de", "es", "fr", "hu", "pl", "pt_br", "ru", "uk")
-SKIP_FILES = {"selftest.py", "dryrun.py", "perf_guard.py", "i18n.py", "cli.py", "constants.py"}
+SKIP_FILES = {"selftest.py", "dryrun.py", "perf_guard.py", "i18n.py", "cli.py", "constants.py", "sectors_root.py"}
 # calls whose strings are no text for a person: commands, keys, patterns, files, settings, styles
 NOT_TEXT_CALLS = {
     "get", "pop", "setdefault", "startswith", "endswith", "match", "search", "sub", "subn", "compile", "findall",
@@ -53,7 +53,29 @@ NOT_TEXT_CALLS = {
     "_fa_run", "_at_once", "phase", "_step_cmd", "arcname", "_dbus", "dbus_call",
 }
 # shown, but in a place the scan reads as code (tuples of pairs, combo ids, one lower-case word)
-EXTRA_KEYS = ["of {0}", "{gone} removed", "before updates", "after updates", "before clean-ups", "hours", "minutes", "{0} is in your launchers",
+EXTRA_KEYS = [
+    # grub_view.py: the busy / done lines passed along to _root() (System > GRUB)
+    "Making the new menu and checking it…", "Saved - GRUB shows this menu from the next start.",
+    "Reading the menu…", "Putting GRUB's own menu back…", "GRUB's own menu and countdown are back.", "seconds",
+    "This computer doesn't start with GRUB.",
+    # grub_root.py Add Windows: its @@INFO / @@FAIL lines and the busy / done lines (user 12-16)
+    "Looking for Windows…", "Windows added - you'll see it in the menu from the next start.",
+    "No Windows on this computer.", "os-prober couldn't be installed - is another install running?",
+    # sectors_root.py (root side, not scanned): what its @@WHERE / @@FIX lines say, shown in the Bad sectors window
+    "free space", "the file system's own records", "the file system's own records (it keeps a second copy)",
+    "the partition table", "the backup partition table", "space outside the parts", "swap",
+    "the Windows file system's boot sector", "the Windows file system's boot sector (its copy is fine)",
+    "the Windows file system's own records", "already set aside as bad by Windows (chkdsk)",
+    "already set aside as bad by the file system", "the start of a drive without parts",
+    "the Windows file system can't be read around it - start Windows and run chkdsk /r on it",
+    "the file system's own structure can't be read here - its check (fsck) repairs it",
+    "the file system's own structure can't be read here - its check (xfs_repair) repairs it",
+    "the file system's own structure can't be read here - btrfs check / a backup",
+    "an encrypted part", "an LVM part", "a RAID part", "a FAT part", "an exFAT part",
+    "a part without a known file system", "a Btrfs data area (it doesn't mount, so no file names)",
+    "the boot sector's copy can't be read", "{0} is in use - close what uses it and try again",
+    "The drive changed since it was looked at (another drive in its place?). Look again.",
+"of {0}", "{gone} removed", "before updates", "after updates", "before clean-ups", "hours", "minutes", "{0} is in your launchers",
               "{wear}% worn", "{size} written", "{size} free",
               "community-made packages", "{u} waiting", "{0} h", "{0} h ({1} y)", "{0} picks", "{0} more", "{n} from {0}", "{0} from {1}", "{votes} vote{0}", "{0} installed", "{cpu_threads} threads",
               "installed", "through {net_name}", "{0} times", "{name} mirrors", "{new_n} new", "{nsel} selected",

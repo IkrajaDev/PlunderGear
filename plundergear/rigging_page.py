@@ -30,7 +30,7 @@ from plundergear import tray as tray_mod  # noqa: E402
 from plundergear.i18n import tr  # noqa: E402
 
 TABS = [("panel", "Panel"), ("widgets", "Widgets"), ("shortcuts", "Shortcuts"), ("microphone", "Microphone"), ("tweaks", "Tweaks"),
-        ("firstaid", "First aid"), ("kernels", "Kernels"), ("look", "PlunderOS")]
+        ("firstaid", "First aid"), ("kernels", "Kernels"), ("grub", "GRUB"), ("look", "PlunderOS")]
 
 KDE_ONLY = ("look", "widgets")
 
@@ -762,6 +762,8 @@ class RiggingPage:
         elif key == "kernels":                     # System > Kernels (11-30): First aid's kernel part alone
             self._build_firstaid()
             self._only_part(after="Kernels")
+        elif key == "grub":                        # System > GRUB (user 12-16)
+            self._build_grub()
         elif key == "look":
             self._build_look()
         elif key == "widgets":
@@ -776,6 +778,28 @@ class RiggingPage:
                 c.pack_start(row, False, False, 0)
             self.body.pack_start(c, False, False, 0)
         self.body.show_all()
+
+    # ------------------------------------------------------------------ GRUB (user 12-16)
+    def _build_grub(self):
+        from plundergear import grub
+        if not grub.here():
+            c = _card()
+            c.pack_start(_label("This computer doesn't start with GRUB", "card-value"), False, False, 0)
+            c.pack_start(_label("Its start-up menu is made by another boot loader, so there is nothing to set here.",
+                                "card-note", wrap=True), False, False, 0)
+            self.body.pack_start(c, False, False, 0)
+            return
+        from plundergear.grub_view import GrubView
+        if getattr(self, "grub_view", None) is None:
+            self.grub_view = GrubView()
+        elif not self.grub_view.busy and not self.grub_view.changed():
+            self.grub_view.cd = grub.countdown()           # changed elsewhere since (a terminal, an update)
+            self.grub_view.menu = grub.saved_menu() or self.grub_view.menu
+            self.grub_view._take()
+            self.grub_view.build()
+        if self.grub_view.get_parent() is not None:
+            self.grub_view.get_parent().remove(self.grub_view)
+        self.body.pack_start(self.grub_view, False, False, 0)
 
     # ------------------------------------------------------------------ Widgets (user 12-09: not only from Deck)
     def _build_widgets(self):

@@ -133,6 +133,9 @@ class Job:
             return f"Updating firmware: {self.entry.name}"
         if self.action == "holds":
             return f"Changing drives ({len(self.items)} step{'s' if len(self.items) != 1 else ''})"
+        if self.action == "sectors":
+            return (f"Fixing bad sectors: {self.entry.name}" if self.how == "fix" else
+                    f"Looking for bad sectors: {self.entry.name}")
         if self.action == "reinstall":
             return "Putting your programs and settings back"
         if self.action == "layers":
@@ -160,7 +163,7 @@ class Job:
         if self.action in ("back", "let-update"):
             return True
         if self.action in ("mirrors", "sources", "snapper-setup", "snapper-restore", "snapper-part", "snapper-tidy", "config",
-                           "holds", "restart-stale"):
+                           "holds", "restart-stale", "sectors"):
             return True
         if self.action == "service":
             return not self.user_unit
@@ -208,6 +211,31 @@ _PERCENT = re.compile(r"(\d{1,3})%")
 
 def plain_step(line: str, job: Job):
     """(step text or None, fraction 0..1 or None) for one output line."""
+    if "only pacman can run as root here" in line:   # an older installed root helper without this action
+        job.message = ("The installed PlunderGear is older than this one and can't do this yet - "
+                       "it works once PlunderGear is updated.")
+        return None, None
+    if job.action == "sectors":                      # sectors_root.py
+        m = re.match(r"@@SCAN ([\d.]+) (\d+) (\d+) (\d+)", line)
+        if m:
+            pct, done, total, speed = float(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+            text = f"Reading the drive: {int(pct)}%"
+            if speed > 0 and total > done:
+                mins = int((total - done) / (speed * 1e6) / 60) + 1
+                text += (f" - about {mins // 60} h {mins % 60} min left" if mins >= 60 else
+                         f" - about {mins} min left")
+            return text, 0.05 + 0.9 * pct / 100
+        m = re.match(r"@@STEP (\d+)/(\d+)", line)
+        if m:
+            n, total = int(m.group(1)), max(int(m.group(2)), 1)
+            return f"Fixing sector {n} of {total}", 0.05 + 0.85 * (n - 1) / total
+        if line.startswith("@@NOTE repair"):
+            return "Its own check rebuilds what was there", None
+        if line.startswith("@@NOTE scrub"):
+            return "Btrfs puts its second copy back", None
+        if line.startswith("@@FAIL "):
+            job.message = line[7:].strip()
+        return None, None
     if job.action == "holds":                        # holds_root.py: "@@STEP 2/5 Formatting"
         m = re.match(r"@@(STEP|FAIL) (\d+)/(\d+) (.*)", line)
         if m:
@@ -229,19 +257,42 @@ def plain_step(line: str, job: Job):
             return "Moving the data - this can take long, don't switch off", None
         return None, None
     low = line.lower()
+    # an update: pacman's part runs between 15 and 70 %, the AUR's between 70 and 90 % (the job's own steps) -
+    # its "(12/80) upgrading" lines move the bar inside that part, never past it (user's friend 12-16)
+    if job.action == "update":
+        lo, hi = (0.7, 0.9) if (getattr(job, "frac", 0.0) or 0.0) >= 0.7 else (0.15, 0.7)
+    else:
+        lo, hi = 0.0, 1.0
+    def span(a: float, b: float):
+        return lo + (hi - lo) * a, lo + (hi - lo) * b
+    m = re.match(r"\s*packages? \((\d+)\)", low)        # "Packages (80) a-1 ..." / "Package (1)  New Version"
+    if m:
+        job.pkg_total, job.pkg_dl, job.pkg_done = int(m.group(1)), 0, 0
     m = _FRACTION.search(low)
     if m:
         n, total = int(m.group(1)), int(m.group(2))
         verb = "Removing" if m.group(3) == "removing" else "Installing"
-        return f"{verb} ({n} of {total})", 0.6 + 0.35 * n / max(total, 1)
+        a, b = span(0.6, 0.95)
+        return f"{verb} ({n} of {total})", a + (b - a) * n / max(total, 1)
+    # not on a terminal pacman leaves the "(12/80)" out: "upgrading mesa..." - counted here
+    m = re.match(r"\s*(installing|upgrading|reinstalling|downgrading|removing) \S+\.\.\.$", low)
+    if m and getattr(job, "pkg_total", 0):
+        job.pkg_done = min(getattr(job, "pkg_done", 0) + 1, job.pkg_total)
+        a, b = span(0.6, 0.95)
+        verb = "Removing" if m.group(1) == "removing" else "Installing"
+        return f"{verb} ({job.pkg_done} of {job.pkg_total})", a + (b - a) * job.pkg_done / job.pkg_total
     if "resolving dependencies" in low or "looking for conflicting" in low:
-        return "Getting ready", 0.05
+        return "Getting ready", (None if job.action == "update" else 0.05)
+    if low.rstrip().endswith(" downloading...") and getattr(job, "pkg_total", 0):
+        job.pkg_dl = min(job.pkg_dl + 1, job.pkg_total)          # one package's download started
+        a, b = span(0.1, 0.5)
+        return f"Downloading ({job.pkg_dl} of {job.pkg_total})", a + (b - a) * job.pkg_dl / job.pkg_total
     if ":: retrieving packages" in low or low.startswith("downloading") or "-> downloading" in low:
         return "Downloading", None
     if "checking keyring" in low or "checking package integrity" in low or "loading package files" in low:
-        return "Checking the download", 0.5
+        return "Checking the download", span(0.5, 0.5)[0]
     if "running post-transaction hooks" in low:
-        return "Finishing", 0.97
+        return "Finishing", span(0.97, 0.97)[0]
     if "==> making package" in low or "==> starting build" in low or "==> starting package" in low:
         return "Building it on your computer", 0.4
     if "cloning" in low or "==> retrieving sources" in low:
@@ -476,6 +527,8 @@ class Installer:
                                   ([job.target] if job.target else []))
                     elif job.action == "holds":
                         self._holds(job)
+                    elif job.action == "sectors":
+                        self._sectors(job)
                     elif job.action == "snapper-restore":
                         self._step(job, "Putting it back - the current state is saved first", 0.2)
                         self._cmd(job, self._root([ACTION, "snapper-restore", job.target or str(job.snapshot)]))
@@ -848,6 +901,17 @@ class Installer:
             self._pacman_install(job, job.parts)
         self._step(job, "Starting", 0.08)
         code = self._cmd(job, self._root([ACTION, "holds-apply", job.target]), check=False)
+        if code != 0 and not DRYRUN:
+            raise JobError(job.message or "It stopped - the Log shows where.")
+        self._step(job, "Done", 1.0)
+
+    def _sectors(self, job: Job):
+        """Bad sectors: the tools that tell what uses a sector first, then the scan / fix plan as root."""
+        if job.parts:
+            self._step(job, "Getting the tools: " + ", ".join(job.parts), 0.02)
+            self._pacman_install(job, job.parts)
+        self._step(job, "Starting", 0.04)
+        code = self._cmd(job, self._root([ACTION, "sectors-apply", job.target]), check=False)
         if code != 0 and not DRYRUN:
             raise JobError(job.message or "It stopped - the Log shows where.")
         self._step(job, "Done", 1.0)

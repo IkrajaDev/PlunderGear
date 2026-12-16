@@ -538,6 +538,11 @@ button.src-option:checked {{ border-color: {accent}; background-color: rgba({acc
 .temp-hot {{ color: {danger}; }}
 .warn-text {{ color: {warn}; }}
 .ok-text {{ color: {accent}; }}
+/* System > GRUB: rows moved by dragging (user 12-16) - the drop line is a shadow, so nothing re-lays out */
+.grub-row {{ background-color: rgba({accent_rgb}, 0.04); border-radius: 10px; padding: 6px 10px; }}
+.grub-lifted .grub-row {{ background-color: {bg_raised};
+    box-shadow: inset 0 0 0 2px rgba({accent_rgb}, 0.85), 0 10px 22px rgba(0, 0, 0, 0.5); }}
+.grub-handle {{ color: rgba({accent_rgb}, 0.7); font-size: 18px; }}
 button.widget-pick {{ padding: 14px; border-radius: 16px; background-color: rgba(255, 255, 255, 0.03);
                       border: 2px solid rgba(255, 255, 255, 0.06); }}
 button.widget-pick-on {{ border-color: {accent}; background-color: rgba({accent_rgb}, 0.07); }}

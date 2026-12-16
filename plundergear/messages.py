@@ -317,7 +317,8 @@ class Group:
 _NUMS = re.compile(r"0x[0-9a-f]+|\b\d+\b|\[\s*\d+\.\d+\]", re.I)
 
 
-def _read(boot: str = "0", limit: int = 3000) -> List[Tuple[str, str]]:
+def _read(boot: str = "0", limit: int = 3000, units: Optional[Dict[str, Tuple[str, bool]]] = None) \
+        -> List[Tuple[str, str]]:
     """(program, message) of a start's errors (priority err and worse), newest last. boot "0" = this start, "-1" =
     the one before (a freeze: the reason is there)."""
     if boot not in ("0", "-1"):
@@ -343,6 +344,10 @@ def _read(boot: str = "0", limit: int = 3000) -> List[Tuple[str, str]]:
             continue
         prog = d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "?"
         rows.append((str(prog), msg.strip()))
+        if units is not None and (d.get("UNIT") or d.get("USER_UNIT")):    # "Failed to start <description>"
+            m = re.match(r"Failed to start (.+?)\.?$", msg.strip())
+            if m:
+                units[m.group(1)] = (str(d.get("UNIT") or d.get("USER_UNIT")), not d.get("UNIT"))
     return rows
 
 
@@ -352,6 +357,37 @@ SERVICE_RETRIED = Rule("service-retried", r"Failed to start (.+?)\.?$",
                        "A service started on its second try",
                        "It failed once, usually because the network wasn't up yet, then started fine. Nothing to do.",
                        OK, ("fixit", "services"), "Services")
+
+
+# a service that failed and was removed (or masked) since: nothing left to start (user's friend 12-16)
+SERVICE_GONE = Rule("service-gone", r"Failed to start (.+?)\.?$",
+                    "A removed service had failed",
+                    "It failed before it was turned off and removed. Nothing to start again - nothing to do.",
+                    OK)
+
+
+def _gone(units: Dict[str, Tuple[str, bool]]) -> set:
+    """The descriptions of the failed services whose unit file is gone or masked now."""
+    out = set()
+    for user in (False, True):
+        names = sorted({u for u, us in units.values() if us == user and re.fullmatch(r"[\w@.:\\-]+", u)})
+        if not names:
+            continue
+        try:
+            text = subprocess.run(["systemctl"] + (["--user"] if user else []) + ["show", "-p", "Id,LoadState"] +
+                                  names, capture_output=True, text=True, timeout=15,
+                                  env=dict(os.environ, LC_ALL="C")).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        state, cur = {}, ""
+        for line in text.splitlines():
+            k, _, v = line.partition("=")
+            if k == "Id":
+                cur = v
+            elif k == "LoadState" and cur:
+                state[cur] = v
+        out |= {d for d, (u, us) in units.items() if us == user and state.get(u) in ("not-found", "masked")}
+    return out
 
 
 def _recovered(boot: str = "0") -> set:
@@ -389,20 +425,24 @@ def groups(rows: Optional[List[Tuple[str, str]]] = None, boot: str = "0") -> Lis
     if os.environ.get("PLUNDERGEAR_FAKE_MESSAGES"):         # dev aid: one of each kind
         from plundergear import dryrun
         rows = list(dryrun.FAKE_MESSAGES)
-    recovered = set()
+    recovered, gone = set(), set()
     if rows is None:
-        rows = _read(boot)
+        units: Dict[str, Tuple[str, bool]] = {}
+        rows = _read(boot, units=units)
         recovered = _recovered(boot)
+        gone = _gone(units)
     out: Dict[str, Group] = {}
     for prog, msg in rows:
         r = classify(prog, msg)
         if r is not None:
             if r.id == "service":
                 m = re.search(r.pattern, msg)
-                if m and m.group(1) in recovered:
+                if m and m.group(1) in gone:
+                    r = SERVICE_GONE
+                elif m and m.group(1) in recovered:
                     r = SERVICE_RETRIED
             key = r.id
-            if r.id in ("service", "service-retried"):
+            if r.id in ("service", "service-retried", "service-gone"):
                 m = re.search(r.pattern, msg)
                 key += ":" + (m.group(1) if m else "")
         else:

@@ -64,7 +64,8 @@ GRUB_DEFAULT = "/etc/default/grub"
 LOADER_CONF = "/boot/loader/loader.conf"
 
 TWEAK_IDS = ("ananicy", "zram", "splitlock", "shadercache", "dirty", "wifi", "oomd", "fstrim", "iosched",
-             "journal", "pacman", "paccache", "reflector", "shutdown", "waitonline", "bluetooth", "fish", "vram")
+             "journal", "pacman", "paccache", "reflector", "shutdown", "waitonline", "bluetooth", "fish", "vram",
+             "numlock")
 _UID = None          # the user the plan is for (main) - "fish" changes that user's shell
 
 # The fixed files a tweak writes, exactly as this version writes them. A file an older PlunderGear wrote
@@ -581,7 +582,82 @@ def is_on(tid: str) -> bool:
         return unit_enabled(VRAM_UNIT) and os.path.exists("/usr/bin/foreground_booster")
     if tid == "fish":
         return login_shell(os.getuid() if _UID is None else _UID) == "fish"
+    if tid == "numlock":
+        return numlock_value(os.path.join(_home(os.getuid() if _UID is None else _UID), ".config", "kcminputrc")) == "0"
     return False
+
+
+# ------------------------------------------------------------------ NumLock at start (user 12-16, KDE)
+# KDE's [Keyboard] NumLock: 0 = on, 1 = off, 2 = left as it is. Your own session (kcminputrc) and the login screen:
+# Plasma Login Manager reads its own user's kdedefaults, SDDM its user's kcminputrc + its own Numlock= setting.
+DM_NUMLOCK = {"plasmalogin": ("/var/lib/plasmalogin/.config/kdedefaults/kcminputrc", "plasmalogin"),
+              "sddm": ("/var/lib/sddm/.config/kcminputrc", "sddm")}
+SDDM_NUMLOCK = "/etc/sddm.conf.d/plundergear-numlock.conf"
+
+
+def _home(uid: int) -> str:
+    import pwd
+    try:
+        return pwd.getpwuid(uid).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
+def numlock_value(path: str) -> str:
+    group, val = "", ""
+    for line in _read(path).splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            group = line
+        elif group == "[Keyboard]" and line.split("=", 1)[0].strip() == "NumLock":
+            val = line.split("=", 1)[1].strip()
+    return val
+
+
+def numlock_supported() -> bool:
+    return bool(shutil.which("kwriteconfig6"))
+
+
+def display_manager() -> str:
+    try:
+        return os.path.basename(os.readlink("/etc/systemd/system/display-manager.service")).removesuffix(".service")
+    except OSError:
+        return ""
+
+
+def _numlock_file(path: str, owner: str, value: str):
+    """kwriteconfig6 as the file's owner (so it stays theirs), its folders made first."""
+    import pwd
+    try:
+        pw = pwd.getpwnam(owner)
+    except KeyError:
+        return
+    base = pw.pw_dir
+    d = os.path.dirname(path)
+    if not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+        p = d
+        while p.startswith(base) and p != base:              # every folder we made: the owner's
+            os.chown(p, pw.pw_uid, pw.pw_gid)
+            p = os.path.dirname(p)
+    if run(["runuser", "-u", owner, "--", "kwriteconfig6", "--file", path, "--group", "Keyboard", "--key", "NumLock",
+            value]) != 0 or numlock_value(path) != value:
+        raise RuntimeError(f"NumLock couldn't be set in {path}")
+
+
+def numlock(on: bool):
+    import pwd
+    value = "0" if on else "1"                               # off: NumLock off at start (user 12-16)
+    user = pwd.getpwuid(_UID)
+    _numlock_file(os.path.join(user.pw_dir, ".config", "kcminputrc"), user.pw_name, value)
+    dm = display_manager()
+    if dm in DM_NUMLOCK:
+        path, owner = DM_NUMLOCK[dm]
+        _numlock_file(path, owner, value)
+    if dm == "sddm":
+        os.makedirs(os.path.dirname(SDDM_NUMLOCK), exist_ok=True)
+        _write(SDDM_NUMLOCK, "# PlunderGear: Tweaks -> NumLock on at start\n[General]\nNumlock="
+               + ("on" if on else "off") + "\n")
 
 
 def login_shell(uid: int) -> str:
@@ -965,6 +1041,8 @@ def apply(tid: str, on: bool):
         fish(on)
     elif tid == "vram":
         vram(on)
+    elif tid == "numlock":
+        numlock(on)
 
 
 # ------------------------------------------------------------------ the boot image

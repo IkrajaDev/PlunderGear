@@ -81,6 +81,7 @@ _STATIC = [
     ("Backup: save everything", "system", "reinstall", "", "backup restore reinstall fresh install move new "
      "computer programs settings desktop stick usb password"),
     ("Kernels", "system", "kernels", "", "linux lts zen cachyos kernel version install remove"),
+    ("GRUB", "system", "grub", "", "boot menu start-up timeout countdown order hide windows dual boot"),
     ("Start with another kernel", "system", "kernels", "", "default kernel boot menu grub"),
     ("Install an older kernel", "system", "kernels", "", "other version downgrade archive"),
     ("Shell commands", "system", "commands", "", "alias fish bash zsh update cleanup mirror terminal"),

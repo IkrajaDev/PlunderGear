@@ -2192,6 +2192,7 @@ class CargoPage:
                            "service": f"✓ {job.entry.name} restarted", "config": "✓ Settings file sorted",
                            "firmware": f"✓ {job.entry.name} updated",
                            "holds": f"✓ Drive changes done ({len(job.items)})" if job.items else "✓ Drive changes done",
+                           "sectors": ("✓ Bad sectors handled" if job.how == "fix" else "✓ The drive was read"),
                            "tweaks": f"✓ {len(job.changes)} setting{'s' if len(job.changes) != 1 else ''} changed",
                            "firstaid": "✓ Done: " + job.entry.name.replace("First aid: ", "").rstrip("?")})
         done_text.update({"update": "The Updates page tells you if a restart is needed.",
@@ -2203,6 +2204,7 @@ class CargoPage:
                           "service": "Fix it checks it again.", "config": "Yours is kept as .plundergear-bak if replaced.",
                           "firmware": "Some devices finish it at the next restart.",
                           "holds": job.message or "Drives shows them as they are now.",
+                          "sectors": job.message or "The window shows what was found.",
                           "tweaks": "Some need a restart - System says which.",
                           "firstaid": ("Restart and pick it in the boot menu." if job.target.startswith("kernel:install")
                                        else "First aid checks again.")})
@@ -2219,6 +2221,7 @@ class CargoPage:
                       "snapper-restore": "Nothing was put back", "service": "It did not start",
                       "config": "The settings file was not changed", "firmware": "The firmware was not updated",
                       "holds": "The drive changes did not finish", "tweaks": "Not every setting changed",
+                      "sectors": "It did not finish",
                       "firstaid": "It did not finish"}
             self.job_card.finish(job, False, failed.get(job.action, didnt), job.message)
         self._marks_changed(job.entry.key)

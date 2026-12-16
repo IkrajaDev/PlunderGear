@@ -409,7 +409,19 @@ class DryDockPage:
             c.pack_start(_label("This drive doesn't tell how it is (no SMART).", "card-note"), False, False, 0)
         if hl.get("note"):
             c.pack_start(_label("⚠ " + hl["note"], "clean-warn", wrap=True), False, False, 0)
+        # bad sectors: find them and fix the safe ones (user's friend 12-16)
+        trouble = bool(hl.get("pending") or hl.get("bad"))
+        row = Gtk.Box(spacing=10)
+        row.pack_start(_label("Unreadable sectors can be found and fixed." if trouble else
+                              "Look for sectors that can't be read.", "card-note", wrap=True), True, True, 0)
+        row.pack_end(_button("Find and fix…" if trouble else "Bad sectors…", "accent" if trouble else "chip",
+                             cb=lambda d=d: self._sectors(d)), False, False, 0)
+        c.pack_start(row, False, False, 0)
         return c
+
+    def _sectors(self, d):
+        from plundergear import sectors_window
+        sectors_window.open_for(self.widget.get_toplevel(), d, self.cargo)
 
     def _read_clean(self):
         return drydock.measure()

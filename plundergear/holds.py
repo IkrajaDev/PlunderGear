@@ -449,6 +449,12 @@ def read_health(disks: List[Disk]) -> None:
             h["ok"] = not failing and not h.get("bad")
             if failing:
                 h["note"] = "The drive says it is failing. Copy what's on it now."
+            elif h.get("pending"):
+                h["note"] = (f"{h['pending']} sectors can't be read - Bad sectors can fix them. Back up what's on "
+                             "it.")
+            elif h.get("bad") and h.get("realloc") and h.get("realloc") >= h["bad"]:
+                h["note"] = (f"The drive already swapped {h['realloc']} bad sectors for spares - nothing to fix. "
+                             "If the number grows, plan a new drive.")
             elif h.get("bad"):
                 h["note"] = f"{h['bad']} bad sectors. Back up what's on it."
         else:

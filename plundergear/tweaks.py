@@ -39,6 +39,12 @@ class Tweak:
 # Said before a change starts (tweaks_dialog): (switched on, switched off), each (what happens, a bit more about it) in
 # plain words. What has to be installed is listed there once for all of them.
 DOES = {
+    "numlock": (
+        ("NumLock is on when the computer starts - on the login screen too.",
+         "You can type numbers on the number pad straight away."),
+        ("NumLock is off when the computer starts.",
+         "Press the NumLock key when you need the number pad."),
+    ),
     "ananicy": (
         ("A small helper runs in the background and gives your game the CPU first.",
          "It knows thousands of games and programs by name. Updates, downloads and other background work wait"
@@ -184,7 +190,7 @@ ICONS = {                         # Lucide file names
     "zram": "memory-stick", "oomd": "shield-check", "dirty": "save",
     "fstrim": "gauge", "iosched": "hard-drive", "journal": "scroll-text", "wifi": "wifi", "waitonline": "play",
     "pacman": "download", "paccache": "brush-cleaning", "reflector": "globe", "shutdown": "power",
-    "psd": "app-window", "fish": "square-terminal", "bluetooth": "headphones",
+    "psd": "app-window", "fish": "square-terminal", "bluetooth": "headphones", "numlock": "keyboard",
 }
 
 GROUPS = [("speed", "Speed", "speedometer"), ("memory", "Memory", "media-flash"),
@@ -272,6 +278,11 @@ def all_tweaks() -> List[Tweak]:
               "Terminals use fish: suggestions, colours, smarter Tab. Off: bash again.",
               "Installs fish and makes it your login shell (usermod --shell); off: back to the shell you had. "
               "PlunderGear's terminal commands follow it.", SAFE, True, ["fish"], restart=True),
+        Tweak("numlock", "everyday", "NumLock on at start",
+              "The number pad works right away, on the login screen too.",
+              "KDE's NumLock setting (kcminputrc) for you and the login screen (Plasma Login Manager or SDDM); "
+              "off: NumLock off at start. On a laptop with numbers on the letter keys leave it off.",
+              SAFE, False, restart=True, shown=R.numlock_supported(), why_hidden="Only with KDE Plasma."),
         Tweak("bluetooth", "everyday", "Bluetooth",
               "Off if you don't use Bluetooth - one service less.",
               "bluetooth.service.", SAFE, False, shown=bt, why_hidden="No Bluetooth in this computer."),

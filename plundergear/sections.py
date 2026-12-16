@@ -12,6 +12,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # noqa: E402
 from plundergear import reflow  # noqa: E402
+from plundergear.i18n import tr as i18n_tr  # noqa: E402
 
 # (key, title, subtitle, icon, [(tab key, tab title, page, page tab)])  - or ("group", title)
 SIDEBAR = [
@@ -40,6 +41,7 @@ SIDEBAR = [
       ("microphone", "Microphone", "rigging", "microphone"), ("look", "PlunderOS", "rigging", "look")]),
     ("system", "System", "Tweaks, kernels, backup", "configure-symbolic",
      [("tweaks", "Tweaks", "rigging", "tweaks"), ("kernels", "Kernels", "rigging", "kernels"),
+      ("grub", "GRUB", "rigging", "grub"),
       ("commands", "Commands", "drydock", "commands"), ("reinstall", "Backup", "reinstall", "reinstall")]),
     ("drives", "Drives", "Drives and mounting", "drive-multidisk-symbolic",
      [("drives", "Drives", "holds", None), ("health", "Health", "drydock", "drivehealth")]),
@@ -152,6 +154,11 @@ class Section:
         self.mark()
 
     def mark(self):
+        if "grub" in self.chip:                  # System > GRUB: only with GRUB (user 12-16)
+            from plundergear import look
+            on = look.grub_here()
+            self.chip["grub"].set_sensitive(on)
+            self.chip["grub"].set_tooltip_text(None if on else i18n_tr("This computer doesn't start with GRUB"))
         for k, b in self.chip.items():
             ctx = b.get_style_context()
             (ctx.add_class if k == self.tab else ctx.remove_class)("chip-on")

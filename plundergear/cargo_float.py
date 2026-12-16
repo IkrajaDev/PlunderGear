@@ -8,7 +8,8 @@
   PickTray   a floating, rounded bar while something is picked: the picks' icons, "3 programs picked", Clear and
              one big "Install 3" - its icons open the list, each pick can be taken out there.
   JobCard    what is being done now, under every page (it replaced the full-width bar): the program's icon inside a
-             ring that fills, the step, "2 of 5", the line's icons (done ticked, waiting dim), Details and Stop.
+             ring that fills, the step, "2 of 5", a progress bar (the whole run's, user's friend 12-16: the ring
+             alone was too little), the line's icons (done ticked, waiting dim), Details and Stop.
 
 Drawing is cairo on small areas only (no per-frame work: a ring is redrawn when its job reports a step)."""
 
@@ -463,6 +464,9 @@ class JobCard:
         btns.pack_start(self.close, False, False, 0)
         row.pack_end(btns, False, False, 0)
         outer.pack_start(row, False, False, 0)
+        self.bar = Gtk.ProgressBar()                    # the card's whole width; one job: its own progress,
+        self.bar.get_style_context().add_class("queue-progress")    # several: the whole run's
+        outer.pack_start(self.bar, False, False, 0)
 
         self.log_rev = Gtk.Revealer()
         self.log = Gtk.TextView()
@@ -510,6 +514,18 @@ class JobCard:
             self.line.pack_start(_label(f"+{len(jobs) - 14}", "pick-more"), False, False, 0)
         self.line.show_all()
 
+    def _bar(self, job=None, pulse: bool = False):
+        """The bar: one job = its fraction; a run of several = (finished ones + this one's part) / all of them."""
+        jobs = self.run + [j for j in self.page.installer.waiting() if j not in self.run]
+        if pulse and len(jobs) < 2:
+            self.bar.pulse()
+            return
+        cur = job.frac if job is not None and job.state == "running" else 0.0
+        done = sum(1 for j in jobs if j.state in ("done", "failed", "cancelled") and j is not job)
+        if job is not None and job.state != "running" and job in jobs:
+            done = sum(1 for j in jobs if j.state in ("done", "failed", "cancelled"))
+        self.bar.set_fraction(max(0.0, min(1.0, (done + (cur or 0.0)) / max(1, len(jobs)))))
+
     @staticmethod
     def _pos(jobs) -> int:
         for i, j in enumerate(jobs):
@@ -520,6 +536,7 @@ class JobCard:
     def queue_changed(self):
         if self.widget.get_reveal_child():
             self._line()
+            self._bar(self.run[-1] if self.run else None)
 
     def start(self, job):
         if self.fresh:                           # the first job after a quiet time: a new run
@@ -542,15 +559,17 @@ class JobCard:
         self.widget.show_all()
         self.close.hide()
         self._line()
+        self._bar(job)
         self.widget.set_reveal_child(True)
 
     def step_to(self, job, text: Optional[str], frac: Optional[float]):
         if text:
             self.step.set_text(text)
-        if frac is not None:
-            job.frac = max(0.0, min(1.0, frac))
+        if frac is not None:            # never backwards within one job (an AUR build installs its own way)
+            job.frac = max(job.frac or 0.0, min(1.0, frac))
         if self.ring is not None:
             self.ring.set(RUN, job.frac if frac is not None or text != "Downloading" else None)
+        self._bar(job, pulse=frac is None and text == "Downloading")
         for ri in self.line.get_children():
             if isinstance(ri, RingIcon) and ri.get_tooltip_text() == job.title and ri.state == RUN:
                 ri.set(RUN, job.frac)
@@ -574,6 +593,7 @@ class JobCard:
         (ctx.remove_class if ok else ctx.add_class)("bad")
         self.bad = self.bad or not ok
         self._line()
+        self._bar(job)
 
     def idle(self) -> bool:
         """The line is empty: Stop goes, Close comes; returns whether it may hide itself (no problem)."""
@@ -591,6 +611,7 @@ class JobCard:
                 self.step.set_text("Every one of them is ready.")
             if self.ring is not None:
                 self.ring.set(FAIL if bad else DONE, 1.0)
+        self.bar.set_fraction(1.0)
         self.fresh = True
         self._line()
         return not self.bad

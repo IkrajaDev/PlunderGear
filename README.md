@@ -186,7 +186,7 @@
 - **Programs**: repositories, AUR and Flathub in one search. Queue them up, enter one password.
 - **Gaming**: checks drivers, 32-bit libraries and limits. Installs launchers, MangoHud, Gamescope and more.
 - **Proton**: Proton-GE and Proton-CachyOS, downloaded once for every launcher and shared with [PlunderHub](https://github.com/IkrajaDev/PlunderHub).
-- **Drives**: format, encrypt, mount at start-up, check health, make a boot stick.
+- **Drives**: format, encrypt, mount at start-up, check health, fix bad sectors, make a boot stick.
 
 #### Make it yours
 
@@ -201,6 +201,7 @@
 - **Deck**: live meters and cards (snapshots, news, temperatures, drive health, boot time, Proton). Arrange it your way.
 - **Tweaks**: speed, memory, drives and network, the recommended ones marked.
 - **Kernels**: install, remove or go back to an older one.
+- **GRUB**: hide, reorder and rename menu entries, set the countdown, add Windows.
 - **Backup**: programs, settings and desktop in one file, for a fresh install.
 - **Shell commands**: `update`, `mirror` and `cleanup`.
 - **Tray**: the update count and shortcuts.
@@ -212,7 +213,7 @@
 
 - **It asks first.** You see what a change does before it starts.
 - **One password per job**, in your system's own password window.
-- **There's a way back.** Snapshots undo an update. The look and the tweaks turn off again.
+- **There's a way back.** Snapshots undo an update. The look, the tweaks and the GRUB menu go back too.
 - **Nothing is hidden.** **Details** shows the output of installs, updates and clean-ups.
 
 <sub>What runs as root: see <a href="SECURITY.md">SECURITY.md</a>.</sub>

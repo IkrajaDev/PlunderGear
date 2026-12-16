@@ -1223,12 +1223,13 @@ class Firmware:
 
 
 def failed_units() -> List[FailedUnit]:
+    """Failed units that still exist (a removed or masked one has nothing to start again - left out)."""
+    from plundergear import firstaid_root as FR
+    FR.forget_gone_user_units()
     out = []
     for user in (False, True):
-        cmd = ["systemctl"] + (["--user"] if user else []) + ["--failed", "--no-legend", "--plain"]
-        for line in _run(cmd).splitlines():
-            parts = line.split(None, 4)
-            if parts and parts[0].endswith((".service", ".timer", ".socket", ".mount")):
+        for parts in FR.failed_list(user=user):
+            if parts[0].endswith((".service", ".timer", ".socket", ".mount")):
                 out.append(FailedUnit(parts[0], parts[4] if len(parts) > 4 else "", user))
     if os.environ.get("PLUNDERGEAR_FAKE_HEALTH"):          # dev aid
         out.append(FailedUnit("bluetooth-autoconnect.service", "Bluetooth autoconnect", False))

@@ -134,9 +134,8 @@ def check() -> List[Problem]:
                            "Left from something you removed - nothing needs them.",
                            "Removes: " + ", ".join(orph[:12]) + (" …" if len(orph) > 12 else ""), "orphans",
                            "Remove", "info"))
-    failed = [l.split()[0] for l in _run(["systemctl", "--failed", "--no-legend", "--plain"]).splitlines() if l]
-    failed += [l.split()[0] for l in _run(["systemctl", "--user", "--failed", "--no-legend", "--plain"]).splitlines()
-               if l]
+    FR.forget_gone_user_units()
+    failed = [p[0] for p in FR.failed_list()] + [p[0] for p in FR.failed_list(user=True)]   # removed ones left out
     net = [u for u in FR.net_failed_units() if u in failed] if failed else []
     if net:
         failed = [u for u in failed if u not in net]

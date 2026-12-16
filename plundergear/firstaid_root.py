@@ -146,14 +146,37 @@ NET_ERRORS = ("Could not resolve host", "Temporary failure in name resolution", 
 NETRETRY_DROPIN = "plundergear-retry.conf"
 
 
+# a failed unit whose file is gone (removed / package uninstalled) or masked: nothing left to start again.
+# systemd keeps listing it as failed until reset-failed or the next start (user's friend 12-16: turned a service
+# off and deleted it - PlunderGear still said to start it again)
+GONE_LOAD = ("not-found", "masked")
+
+
+def failed_list(user: bool = False, gone: bool = False) -> list:
+    """Failed units (systemctl --failed) that still exist - or, with gone=True, only the ones that don't."""
+    p = subprocess.run(["systemctl"] + (["--user"] if user else []) + ["--failed", "--no-legend", "--plain"],
+                       env=dict(os.environ, LC_ALL="C") if user else ENV, capture_output=True, text=True)
+    out = []
+    for line in p.stdout.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 2 and (parts[1] in GONE_LOAD) == gone:
+            out.append(parts)
+    return out
+
+
+def forget_gone_user_units() -> None:
+    """The user's own failed units whose file is gone: clear their failed mark (no password needed)."""
+    gone = [p[0] for p in failed_list(user=True, gone=True)]
+    if gone:
+        subprocess.run(["systemctl", "--user", "reset-failed"] + gone, capture_output=True)
+
+
 def net_failed_units() -> list:
     """System services that stopped with an error because the network wasn't up yet: their last run's log
     says so (pkgfile-update.service at start-up - its timer fires before the connection is ready)."""
-    p = subprocess.run(["systemctl", "--failed", "--no-legend", "--plain", "--type=service"], env=ENV,
-                       capture_output=True, text=True)
     out = []
-    for line in p.stdout.splitlines():
-        unit = (line.split() or [""])[0]
+    for parts in failed_list():
+        unit = parts[0]
         if not re.fullmatch(r"[\w@.:-]+\.service", unit):
             continue
         inv = subprocess.run(["systemctl", "show", "-P", "InvocationID", unit], env=ENV, capture_output=True,

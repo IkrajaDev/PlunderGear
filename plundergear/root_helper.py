@@ -69,14 +69,15 @@ ROOT_LAUNCHER = "/usr/lib/plundergear/plundergear-root"
 _ACTIONS = ("docker-setup", "libvirt-setup", "enable-multilib", "max-map-count", "load-ntsync", "load-drivetemp", "nofile-limit",
             "lact-setup", "ufw-setup", "clean-pkg-cache", "vacuum-journal", "clean-coredumps", "install-mirrorlist",
             "snapper-setup", "snapper-restore", "snapper-include", "snapper-exclude", "snapper-tidy", "clean-old-backups", "clean-old-systems", "restart-service",
-            "config-keep", "config-use-new", "config-merge", "stale-services", "restart-stale", "manjaro-mirrors", "holds-apply", "virtualbox-setup", "tweaks-apply", "firstaid-apply", "look-apply", "sources-apply")
+            "config-keep", "config-use-new", "config-merge", "stale-services", "restart-stale", "manjaro-mirrors", "holds-apply", "virtualbox-setup", "tweaks-apply", "firstaid-apply", "look-apply", "sources-apply", "sectors-apply", "grub-apply")
 # the only actions that take one word from the client - from a fixed list, or a snapshot number
 _ACTION_ARGS = {"install-mirrorlist": ("arch", "endeavouros", "cachyos", "chaotic-aur", "rebornos", "arcolinux",
                                        "blackarch", "archlinuxcn", "artix"), "snapper-restore": "restore",
                 "snapper-include": "mount", "snapper-exclude": "mount",
                 "restart-service": "unit", "config-keep": "config", "config-use-new": "config", "config-merge": "config",
                 "holds-apply": "plan", "tweaks-apply": "tweaksplan", "clean-pkg-cache": ("1", "2", "3", "5", "10"),
-                "firstaid-apply": "firstaidplan", "look-apply": "lookplan", "sources-apply": "sourcesplan"}
+                "firstaid-apply": "firstaidplan", "look-apply": "lookplan", "sources-apply": "sourcesplan",
+                "sectors-apply": "sectorsplan", "grub-apply": "grubplan"}
 
 
 def _arg_ok(name: str, arg: str) -> bool:
@@ -97,6 +98,10 @@ def _arg_ok(name: str, arg: str) -> bool:
         return bool(re.fullmatch(r"/run/user/\d+/plundergear-look-[0-9-]+\.json", arg))
     if allowed == "tweaksplan":                         # Tweaks: the plan file in the user's runtime dir
         return bool(re.fullmatch(r"/run/user/\d+/plundergear-tweaks-[0-9-]+\.json", arg))
+    if allowed == "sectorsplan":                        # Drives > bad sectors: scan / fix plan
+        return bool(re.fullmatch(r"/run/user/\d+/plundergear-sectors-[0-9-]+\.json", arg))
+    if allowed == "grubplan":                           # System > GRUB: read / change / put back the menu
+        return bool(re.fullmatch(r"/run/user/\d+/plundergear-grub-[0-9-]+\.json", arg))
     if allowed == "plan":                               # Holds: the plan file in the user's runtime dir
         return bool(re.fullmatch(r"/run/user/\d+/plundergear-holds-[0-9-]+\.json", arg))
     if allowed == "config":
@@ -898,7 +903,7 @@ def run_action(name: str, uid: str, arg: str = "") -> int:
         return 2
     if (arg or name in _ACTION_ARGS) and not _arg_ok(name, arg):
         return 2
-    if _ACTION_ARGS.get(name) in ("plan", "tweaksplan", "firstaidplan", "lookplan", "sourcesplan") and not _own_plan(arg, uid):
+    if _ACTION_ARGS.get(name) in ("plan", "tweaksplan", "firstaidplan", "lookplan", "sourcesplan", "sectorsplan", "grubplan") and not _own_plan(arg, uid):
         return 2
     import pwd
     try:
@@ -927,6 +932,22 @@ def run_action(name: str, uid: str, arg: str = "") -> int:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "plundergear_tweaks_root", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tweaks_root.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.main(arg, uid)
+    if name == "sectors-apply":
+        # bad sectors: sectors_root.py next to this file finds / fixes them (its own checks of the drive)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "plundergear_sectors_root", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sectors_root.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.main(arg, uid)
+    if name == "grub-apply":
+        # System > GRUB: grub_root.py next to this file (the menu checked before it takes the old one's place)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "plundergear_grub_root", os.path.join(os.path.dirname(os.path.abspath(__file__)), "grub_root.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod.main(arg, uid)
@@ -1038,6 +1059,11 @@ def run_action(name: str, uid: str, arg: str = "") -> int:
         if arg not in failed:
             print(f"{arg} isn't a failed unit", flush=True)
             return 1
+        load = subprocess.run(["/usr/bin/systemctl", "show", "-P", "LoadState", arg], capture_output=True,
+                              text=True, env=_ROOT_ENV).stdout.strip()
+        if load in ("not-found", "masked"):           # removed / masked since: clear the mark, nothing to start
+            print(f"{arg} is {'removed' if load == 'not-found' else 'masked'} - nothing to start", flush=True)
+            return _run(["systemctl", "reset-failed", arg])
         _run(["systemctl", "reset-failed", arg])
         return _run(["systemctl", "restart", arg])
     if name == "stale-services":

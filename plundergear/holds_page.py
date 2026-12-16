@@ -980,6 +980,10 @@ class HoldsPage:
                 or (real.removable and real.kind in ("usb", "sd")):
             btns.pack_start(_button("Safely remove", "chip", cb=lambda: self._at_once("Removing", holds.power_off, real),
                                     sensitive=not self._touched(real.path)), False, False, 0)
+        bad = bool((d.health or {}).get("pending") or (d.health or {}).get("bad"))
+        btns.pack_start(_button("Find and fix bad sectors…" if bad else "Bad sectors…", "accent" if bad else "chip", cb=lambda: self._sectors(real),
+                                tip="Find the sectors that can't be read, see what each holds, fix the safe ones"),
+                        False, False, 0)
         side.pack_end(btns, False, False, 0)
         self.body.pack_start(head, False, False, 0)
 
@@ -1227,6 +1231,10 @@ class HoldsPage:
             self.picked = op.target            # the new part stays picked, not part 1
         self.message = ("", "")
         self._redraw()
+
+    def _sectors(self, d: Disk):
+        from plundergear import sectors_window
+        sectors_window.open_for(self._parent(), d, self.cargo)
 
     def _parent(self):
         return self.widget.get_toplevel()
