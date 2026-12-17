@@ -32,7 +32,7 @@ MARGIN = 32              # from the screen's edge
 CARD_OF = {"cpu": "cpu", "gpu": "gpu", "mem": "memory", "net": "network", "disk": "drives", "procs": "programs",
            "space": "space", "cooling": "cooling"}
 TITLE = {"cpu": "Processor", "cooling": "Cooling", "gpu": "Graphics", "memory": "Memory", "network": "Network",
-         "drives": "Drives", "programs": "Busiest programs", "space": "Space", "fans": "Fans"}
+         "drives": "Drives", "programs": "Busiest programs", "space": "Disk space", "fans": "Fans"}
 SHOWS = {
     ("cpu", "compact"): "Load and temperature",
     ("cpu", "detailed"): "Load, temperatures, clock speed, every thread and the last two minutes",

@@ -707,6 +707,7 @@ class HoldsPage:
         self.reload()
         # a USB stick plugged in / a drive mounted elsewhere: look again (cheap check, every 3 s while shown)
         GLib.timeout_add_seconds(3, self._watch)
+        holds.HEALTH_HOOKS.append(lambda: self.loaded and self.reload() and False)
 
     # -- reading
     def _signature(self) -> str:

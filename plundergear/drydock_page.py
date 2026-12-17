@@ -279,6 +279,8 @@ class DryDockPage:
         self._load("after", self._read_after)
         self.health = None
         self._load("health", self._read_health)
+        from plundergear import holds as _holds
+        _holds.HEALTH_HOOKS.append(lambda: self._load("health", self._read_health) and False)
         # updates are looked for as the gear says (user 12-01; one setting with the panel widget): at start
         # (Cargo, once its lists are read) and/or every hour / N minutes or hours; the news every hour
         GLib.timeout_add_seconds(3600, self._hourly)

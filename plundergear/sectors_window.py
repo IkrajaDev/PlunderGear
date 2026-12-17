@@ -68,6 +68,7 @@ class Outcome:
 
 
 RESULTS: Dict[str, Outcome] = {}          # drive path -> the last outcome
+SCANNED: Dict[str, str] = {}              # drive path -> how its last search looked (quick / full / list)
 OPEN: Dict[str, "SectorsWindow"] = {}
 
 
@@ -123,6 +124,11 @@ def job_finished(job: Job):
         return
     out = parse(job)
     RESULTS[job.target_disk] = out
+    if job.how == "scan" and job.state == "done":
+        SCANNED[job.target_disk] = getattr(job, "scan_how", "")
+    if out.smart:          # the drive's own counters, read just now: the drive cards show them (not UDisks2's old ones)
+        from plundergear import holds
+        holds.counters_read(job.target_disk, *out.smart[-1])
     win = OPEN.get(job.target_disk)
     if win is not None:
         win.done(job, out)
@@ -339,6 +345,10 @@ class SectorsWindow(Gtk.Window):
             data["sectors"] = sectors
         self._start_job(how, data)
 
+    def _scan_full(self):
+        self.how = "full"
+        self._scan("full")
+
     def _fix(self):
         items = [[s, "free" if b.kind == "swap-on" else b.kind] for s, (b, t) in self._ticked().items()]
         for b in RESULTS[self.disk.path].bad:
@@ -546,6 +556,17 @@ class SectorsWindow(Gtk.Window):
             (r0, p0), (r1, p1) = out.smart[0], out.smart[-1]
             self.body.pack_start(_label(f"The drive now: {r1} swapped for spares (was {r0}), {p1} waiting "
                                         f"(was {p0}).", "card-note", wrap=True), False, False, 0)
+            if p1 > 0 and SCANNED.get(self.disk.path) != "full":
+                # the drive counts others than the ones found (a quick search reads only part of it; user 12-17:
+                # a friend's drive said 'fixed' for all 5 found and the card still showed 5 waiting)
+                self.body.pack_start(_label(f"The drive still counts {p1} sectors waiting - others than the ones "
+                                            "found. Search the whole drive to find and fix them.", "clean-warn",
+                                            wrap=True), False, False, 0)
+                self.foot.pack_end(_button("Search the whole drive", "accent", cb=self._scan_full), False, False, 0)
+            elif p1 > 0:
+                self.body.pack_start(_label(f"The drive still counts {p1} sectors waiting, though every sector "
+                                            "reads. Some drives update that count only later - if it stays, plan a "
+                                            "new drive.", "card-note", wrap=True), False, False, 0)
         if fixed or fine:
             self.body.pack_start(_label("Readable again - the drive uses a spare sector in their place. Nothing "
                                         "else on the drive was changed.", "ok", wrap=True), False, False, 0)

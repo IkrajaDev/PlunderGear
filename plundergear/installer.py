@@ -136,6 +136,8 @@ class Job:
         if self.action == "sectors":
             return (f"Fixing bad sectors: {self.entry.name}" if self.how == "fix" else
                     f"Looking for bad sectors: {self.entry.name}")
+        if self.action == "drives":                  # Drives > Tools / Settings (user 12-17)
+            return self.entry.name
         if self.action == "reinstall":
             return "Putting your programs and settings back"
         if self.action == "layers":
@@ -163,7 +165,7 @@ class Job:
         if self.action in ("back", "let-update"):
             return True
         if self.action in ("mirrors", "sources", "snapper-setup", "snapper-restore", "snapper-part", "snapper-tidy", "config",
-                           "holds", "restart-stale", "sectors"):
+                           "holds", "restart-stale", "sectors", "drives"):
             return True
         if self.action == "service":
             return not self.user_unit
@@ -235,6 +237,28 @@ def plain_step(line: str, job: Job):
             return "Btrfs puts its second copy back", None
         if line.startswith("@@FAIL "):
             job.message = line[7:].strip()
+        return None, None
+    if job.action == "drives":                       # drives_root.py: plain text, or ["text {0}", "hole", ...]
+        def said(payload: str) -> str:
+            import json
+            from plundergear.i18n import tr
+            payload = payload.strip()
+            if payload.startswith("["):
+                try:
+                    arr = json.loads(payload)
+                    return tr(arr[0]).format(*arr[1:])
+                except (ValueError, IndexError, KeyError):
+                    return payload
+            return tr(payload)
+        if line.startswith("@@STEP "):
+            return said(line[7:]), None
+        m = re.match(r"@@PCT (\d+)", line)
+        if m:
+            return None, 0.05 + 0.9 * int(m.group(1)) / 100
+        if line.startswith("@@RESULT "):
+            job.result = said(line[9:])
+        if line.startswith("@@FAIL "):
+            job.message = said(line[7:])
         return None, None
     if job.action == "holds":                        # holds_root.py: "@@STEP 2/5 Formatting"
         m = re.match(r"@@(STEP|FAIL) (\d+)/(\d+) (.*)", line)
@@ -529,6 +553,8 @@ class Installer:
                         self._holds(job)
                     elif job.action == "sectors":
                         self._sectors(job)
+                    elif job.action == "drives":
+                        self._drives(job)
                     elif job.action == "snapper-restore":
                         self._step(job, "Putting it back - the current state is saved first", 0.2)
                         self._cmd(job, self._root([ACTION, "snapper-restore", job.target or str(job.snapshot)]))
@@ -912,6 +938,17 @@ class Installer:
             self._pacman_install(job, job.parts)
         self._step(job, "Starting", 0.04)
         code = self._cmd(job, self._root([ACTION, "sectors-apply", job.target]), check=False)
+        if code != 0 and not DRYRUN:
+            raise JobError(job.message or "It stopped - the Log shows where.")
+        self._step(job, "Done", 1.0)
+
+    def _drives(self, job: Job):
+        """Drives > Tools / Settings: the tools it needs, then drives_root.py's one fix (job.target = its plan)."""
+        if job.parts:
+            self._step(job, "Getting the tools: " + ", ".join(job.parts), 0.02)
+            self._pacman_install(job, job.parts)
+        self._step(job, "Starting", 0.04)
+        code = self._cmd(job, self._root([ACTION, "drives-apply", job.target]), check=False)
         if code != 0 and not DRYRUN:
             raise JobError(job.message or "It stopped - the Log shows where.")
         self._step(job, "Done", 1.0)

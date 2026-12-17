@@ -303,6 +303,79 @@ def _steps(win) -> List[Tuple[str, Callable[[], None], int]]:
                     _widest(win.sections[key].widget, title)
         steps.append(("windows on a small screen", other_windows, 0))
 
+    # Drives (12-17 redesign): the Boot stick view and every tool's own window - opens, fits the screen,
+    # stays calm (hover / idle), closes
+    def drive_tools_step():
+        from plundergear import drive_tools, perf_guard as pg
+        win.goto("drives", "overview")
+        _pump(3.0)
+        dp = win.drivespg
+        dp.show_stick()
+        _pump(0.5)
+        problems = []
+        for k in drive_tools.TOOLS:
+            if k == "sectors":                     # its own window, checked by its own steps
+                continue
+            del errors[:]
+            drive_tools.open_tool(k, win, dp)
+            _pump(0.8)
+            t = drive_tools.OPEN.get(k)
+            if t is None:
+                problems.append(f"{k}: no window")
+                continue
+            try:
+                fit_check(t, f"drive tool: {k}")
+                pg.settle(t, 3, 600)
+                pg.assert_calm(t, f"drive tool: {k}")
+            except AssertionError as e:
+                problems.append(f"{k}: {e}")
+            if errors:
+                problems.append(f"{k}: " + errors[-1].splitlines()[-1])
+            t.destroy()
+            _pump(0.2)
+        # the copy windows change most: a drive picked (the targets appear), the progress, the result - each stage
+        # must fit too, and the window must shrink back after a long stage (GTK3 alone never shrinks; user 12-17)
+        import types
+        for k in ("clone", "restore"):
+            drive_tools.open_tool(k, win, dp)
+            _pump(0.8)
+            t = drive_tools.OPEN.get(k)
+            src = next((d for d in dp.disks if not drive_tools.copy_block(d)), None)
+            if k == "clone" and src is not None:
+                t.src = src.path
+                t.dst = next((d.path for d in dp.disks if d.path != src.path and not d.system), None)
+                t.redraw()
+                _pump(0.8)
+                try:
+                    fit_check(t, "drive tool: clone, drives picked")
+                except AssertionError as e:
+                    problems.append(f"clone picked: {e}")
+            tall = t.get_allocated_height()
+            job = types.SimpleNamespace(state="running", frac=0.4, step_text="Copying {0}", message="", result="")
+            t.follow(job)
+            _pump(0.8)
+            try:
+                fit_check(t, f"drive tool: {k}, running")
+            except AssertionError as e:
+                problems.append(f"{k} running: {e}")
+            t.job = None
+            t.result(True, "/dev/sdx is a copy of /dev/sdy that starts by itself (GRUB on it). Turn the computer off, "
+                           "then swap the drives or put the new one first in the firmware's boot order.")
+            _pump(1.0)
+            try:
+                fit_check(t, f"drive tool: {k}, done")
+            except AssertionError as e:
+                problems.append(f"{k} done: {e}")
+            h, want = t.get_allocated_height(), t.get_preferred_height()[1]
+            _say(f"info: {k}: {tall} px with the drives, {h} px with the result (it asks for {want})")
+            if h > want + 60:
+                problems.append(f"{k}: the result stands in a {h} px window - it asks for {want} (no shrink back)")
+            t.destroy()
+            _pump(0.2)
+        dp.go("overview")
+        assert not problems, "\n".join(problems)
+    steps.append(("drive tool windows", drive_tools_step, 0))
+
     from plundergear import perf_guard
     if os.environ.get("PLUNDERGEAR_SELFTEST_WHO"):       # diagnosis: who keeps drawing on each item
         for key, title, *_r in sections.ITEMS:
@@ -343,6 +416,9 @@ def start(app, win) -> None:
     from plundergear import dryrun
     assert dryrun.ON, "self-test without PLUNDERGEAR_DRYRUN refused"
     steps = _steps(win)
+    only = os.environ.get("PLUNDERGEAR_SELFTEST_ONLY")     # dev aid: only the steps whose name holds this
+    if only:
+        steps = [st for st in steps if st[0] == "window appears" or only in st[0]]
     only = os.environ.get("PLUNDERGEAR_SELFTEST_ONLY", "")       # diagnosis: only the steps whose name has this
     if only:
         steps = [st for st in steps if only in st[0] or st[0].startswith("background")]

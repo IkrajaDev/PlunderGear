@@ -6,10 +6,10 @@ Card {
     id: c
     property var d
     property bool detailed
-    title: "Space"
+    title: "Disk space"
     function name(where) {
         if (where === "/") return "System"
-        if (where === "/home") return "Home"
+        if (where === "/home") return "Home folder"
         var n = where.split("/").pop()
         if (/^(hdd|ssd|nvme)$/i.test(n)) return n.toUpperCase()
         return n.charAt(0).toUpperCase() + n.slice(1)

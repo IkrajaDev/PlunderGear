@@ -143,7 +143,7 @@ def has_systemd() -> bool:
     return os.path.isdir("/run/systemd/system") or os.path.exists("/usr/lib/systemd/systemd")
 
 
-NEEDS_SYSTEMD = ("gundeck", "holds", "rigging", "drydock")
+NEEDS_SYSTEMD = ("gundeck", "holds", "rigging", "drydock", "drivespg")
 
 
 
@@ -348,6 +348,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.rigging.deck = self.deck                        # Desktop > Widgets (user 12-09)
             self.deck.tweaks_apply = lambda ch: self.rigging._tw_apply(ch, back_to=self.rigging.tab or "tweaks")
             self.holds = HoldsPage(self.cargo)
+            from plundergear.drives_page import DrivesPage
+            self.drivespg = DrivesPage(self.cargo, self.holds)     # Drives (user 12-17 redesign)
             self.gundeck = GunDeckPage(self.cargo, self._open_in_cargo)
             self.gundeck.goto = self._goto            # Tools' microphone card -> Desktop > Microphone
         else:
@@ -402,6 +404,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sections: Dict[str, sections.Section] = {}
         for key, *_rest in sections.ITEMS:
             self.sections[key] = sections.Section(self, key)
+        dp = getattr(self, "drivespg", None)
+        if dp is not None and not isinstance(dp, _Blocked):
+            dp.goto = self.goto
+            dp.section = self.sections["drives"]
+            dp.on_count = self._drives_count
         self._slots: Dict[str, Gtk.Box] = {}
         self._hist = []                 # (section, tab) visited before - the mouse's back button walks it
         self._nav_quiet = False
@@ -678,6 +685,13 @@ class MainWindow(Gtk.ApplicationWindow):
             self.deck.set_firmware(counts.get("firmware", 0))   # Deck's Updates strip (user 12-09)
         self._fix_count()
         self._badge("drives", self.sections["drives"].total())
+
+    def _drives_count(self, n: int):
+        """Drives' problems: the Overview chip and the sidebar badge."""
+        sec = self.sections["drives"]
+        sec.counts["overview"] = n
+        sec.mark()
+        self._badge("drives", sec.total())
 
     def _fa_count(self, n: int):
         fix = self.sections["fixit"]
@@ -1068,6 +1082,8 @@ class App(Gtk.Application):
             from plundergear import selftest
             if selftest.ON:
                 selftest.catch_errors()
+            from plundergear import fit_guard
+            fit_guard.install()                         # every other window stays on the screen (user 12-17)
             from plundergear import language_window
             if language_window.wanted():                # the very first start: the language first (user 12-06)
                 language_window.run()

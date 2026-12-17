@@ -21,6 +21,7 @@ PlunderGear runs as your user. It changes your system, so these parts run as roo
 - **Updates of PlunderGear** download a newer release's source from this repository's GitHub releases, check its SHA-256 against GitHub's, build it with `makepkg` as your user and install it with `pkexec pacman -U` (`plundergear/self_update.py`). A git checkout just runs `git pull --ff-only`.
 - **GRUB** (`plundergear/grub_root.py`) adds `/etc/grub.d/09_plundergear_menu` (hides, orders and renames entries) and `35_plundergear_windows`. The new menu is checked before it replaces `grub.cfg`; **Back to the original menu** removes both.
 - **Bad sectors** (`plundergear/sectors_root.py`) rewrites single unreadable sectors on a drive, only ones it can tell are safe, after checking it is still the same drive (serial).
+- **Drive fixes** (`plundergear/drives_root.py`, Drives > Tools / Settings) does one named fix per plan: an `/etc/fstab` entry for a missing drive (a backup copy first), the owner of a mounted drive outside the system folders, NTFS's "not closed" mark (never on a hibernated Windows), Btrfs balance / scrub, a new file system ID for an unmounted copy, GPT's backup header, the USB steady mode, erasing a drive the system isn't on (same serial and size as picked), a rescue image, and the drives' power rules (own files in `/etc/udev/rules.d`).
 - **The weekly mirror ranking** (a tweak, off by default) runs as a systemd timer from a root-owned copy of its script in `/var/lib/plundergear`, never from your home folder.
 
 ## Supported versions

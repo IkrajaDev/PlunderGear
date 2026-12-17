@@ -186,7 +186,10 @@
 - **Programs**: repositories, AUR and Flathub in one search. Queue them up, enter one password.
 - **Gaming**: checks drivers, 32-bit libraries and limits. Installs launchers, MangoHud, Gamescope and more.
 - **Proton**: Proton-GE and Proton-CachyOS, downloaded once for every launcher and shared with [PlunderHub](https://github.com/IkrajaDev/PlunderHub).
-- **Drives**: format, encrypt, mount at start-up, check health, fix bad sectors, make a boot stick.
+- **Drives**: format, encrypt, mount at start-up. A boot stick in a few clicks.
+- **Drive health**: the SMART numbers in plain words, a 30-day trend and self-tests. A warning when a drive gets worse.
+- **Drive tools**: fix bad sectors, repair a file system, rescue a dying drive, bring back deleted files, erase for good.
+- **Clone and image**: copy a drive to a new one, even the running system (Btrfs). It boots without reinstalling. Or save a drive to an image file and put it back later.
 
 #### Make it yours
 

@@ -673,6 +673,7 @@ button.rig-tilebtn:disabled .rig-role {{ opacity: 1; }}
 .gauge-title {{ color: {accent}; font-size: 17px; font-weight: 800; }}
 .stat-cell {{ background-color: rgba(255, 255, 255, 0.035); border-radius: 10px; padding: 9px 14px;
              border-left: 3px solid rgba(255, 255, 255, 0.12); }}
+.stat-hint {{ padding: 0 4px; margin-top: -4px; }}
 .stat-cell.stat-ok {{ border-left-color: {accent}; }}
 .stat-cell.stat-warn {{ border-left-color: {warn}; }}
 .stat-cell.stat-hot {{ border-left-color: {danger}; }}
@@ -704,6 +705,33 @@ window.notes-window {{ background-color: {bg}; border: 1px solid rgba({accent_rg
 .notes-side row {{ padding: 10px 16px; border-radius: 10px; margin: 2px 8px; background: transparent; }}
 .notes-side row:selected {{ background-color: rgba({accent_rgb}, 0.18); }}
 .notes-main {{ padding: 20px 26px; }}
+/* Drives (user 12-17): the tool windows' big badge, picking tiles, the boot stick button */
+.tool-badge {{ background-color: rgba({accent_rgb}, 0.16); border-radius: 999px; padding: 16px; color: {accent};
+    border: 1.5px solid rgba({accent_rgb}, 0.45); }}
+.tool-badge.tool-badge-danger {{ background-color: rgba(229, 83, 75, 0.14); color: {danger}; border-color: rgba(229, 83, 75, 0.5); }}
+.tool-badge.tool-badge-warn {{ background-color: rgba(240, 180, 41, 0.14); color: {warn}; border-color: rgba(240, 180, 41, 0.5); }}
+.tool-hero {{ padding: 26px 28px 20px 28px; background-image: linear-gradient(120deg, rgba({accent_rgb}, 0.16), {bg} 65%);
+    border-bottom: 1px solid rgba({accent_rgb}, 0.15); }}
+.tool-hero.tool-hero-danger {{ background-image: linear-gradient(120deg, rgba(229, 83, 75, 0.18), {bg} 65%); }}
+.tool-step {{ color: {accent}; font-size: 12px; font-weight: 800; letter-spacing: 1px; }}
+button.tool-pick {{ background-image: none; background-color: {bg_raised}; border-radius: 14px; padding: 12px 16px;
+    border: 1.5px solid rgba(255, 255, 255, 0.06); box-shadow: none; }}
+button.tool-pick:hover {{ border-color: rgba({accent_rgb}, 0.45); }}
+button.tool-pick.tool-pick-on {{ border-color: {accent}; background-color: rgba({accent_rgb}, 0.12); }}
+button.tool-pick:disabled {{ opacity: 0.45; }}
+.tool-result-icon {{ color: {accent}; }}
+.tool-result-icon.tool-result-bad {{ color: {danger}; }}
+.tool-big {{ font-size: 20px; font-weight: 800; }}
+.dd-hot {{ color: {danger}; }}
+button.stick-button {{ background-image: none; background-color: rgba({accent_rgb}, 0.10); border-radius: 999px;
+    border: 1.5px solid rgba({accent_rgb}, 0.6); padding: 6px 16px 6px 12px; color: {fg}; }}
+button.stick-button:hover {{ background-color: rgba({accent_rgb}, 0.20); }}
+button.stick-button image {{ color: {accent}; }}
+button.tool-tile {{ background-image: none; background-color: {bg_raised}; border-radius: 18px; padding: 16px 18px;
+    border: 1.5px solid rgba(255, 255, 255, 0.05); box-shadow: none; }}
+button.tool-tile:hover {{ border-color: rgba({accent_rgb}, 0.5); background-color: rgba({accent_rgb}, 0.07); }}
+button.tool-tile image {{ color: {accent}; }}
+button.tool-tile.tool-tile-danger image {{ color: {danger}; }}
 .notes-text {{ font-size: 14px; }}
 .notes-pill {{ background-color: {accent}; color: {on_accent}; border-radius: 999px; padding: 1px 7px;
                font-size: 10px; font-weight: 800; }}
@@ -840,6 +868,43 @@ def _space_letters(hint, *_a) -> bool:
                 lbl.connect("notify::label", _nobreak)
     except Exception:
         pass
+    return True
+
+
+def _combo_below(combo, *_a) -> bool:
+    try:
+        if combo.get_wrap_width() == 0 and not combo.get_has_entry():
+            combo.set_wrap_width(1)
+    except Exception:          # noqa: BLE001 - a look fix never stops a window
+        pass
+    return True
+
+
+def _no_wheel_pick(w, *_a) -> bool:
+    """A drop-down list / number box never changes with the mouse wheel (user 12-17: scrolling the page over one
+    changed a setting): the wheel scrolls the page around it instead."""
+    if not getattr(w, "_pg_nowheel", False):
+        w._pg_nowheel = True
+        w.connect("scroll-event", _wheel_to_page)
+    return True
+
+
+def _wheel_to_page(w, ev) -> bool:
+    """GTK's own handler (the next value) never runs; the page around it scrolls by GTK's own wheel step."""
+    GObject.signal_stop_emission_by_name(w, "scroll-event")
+    sw = w.get_ancestor(Gtk.ScrolledWindow)
+    if sw is None:
+        return True
+    adj = sw.get_vadjustment()
+    ok, direction = ev.get_scroll_direction()
+    if ok and direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
+        dy = -1.0 if direction == Gdk.ScrollDirection.UP else 1.0
+    else:
+        ok, _dx, dy = ev.get_scroll_deltas()
+        if not ok:
+            return True
+    step = adj.get_page_size() ** (2.0 / 3.0)                 # what GtkScrolledWindow scrolls per notch
+    adj.set_value(max(adj.get_lower(), min(adj.get_upper() - adj.get_page_size(), adj.get_value() + dy * step)))
     return True
 
 
@@ -997,6 +1062,11 @@ def load_css() -> None:
     # only at realize: a "parent-set" hook got labels still being built inside GTK (a dialog's buttons) and
     # crashed every Gtk.Dialog / file chooser (user 12-02: Reinstall's "Pick the file..." closed the app)
     GObject.add_emission_hook(Gtk.Label, "realize", _space_letters)
+    # every drop-down list opens UNDER its button (user 12-17: GTK3 put it over the button, on the picked line, with
+    # scroll arrows when that line wasn't the first); a wrap width makes GTK anchor the list below the button
+    GObject.add_emission_hook(Gtk.ComboBox, "realize", _combo_below)
+    GObject.add_emission_hook(Gtk.ComboBox, "realize", _no_wheel_pick)
+    GObject.add_emission_hook(Gtk.SpinButton, "realize", _no_wheel_pick)
     _quiet_hidden_spinners()
     settings = Gtk.Settings.get_default()
     if settings is not None:

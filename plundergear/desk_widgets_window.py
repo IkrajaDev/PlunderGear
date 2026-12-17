@@ -345,7 +345,7 @@ class WidgetsView:
         rm = Gtk.Button(label=tr("Remove"))
         rm.get_style_context().add_class("chip")
         rm.connect("clicked", lambda *_: self._remove_many(sorted(self.sel)))
-        clr = Gtk.Button(label=tr("Clear"))
+        clr = Gtk.Button(label=tr("Clear selection"))
         clr.get_style_context().add_class("chip")
         clr.connect("clicked", lambda *_: self._select_all(False))
         for b in (mv, rm, clr):

@@ -18,7 +18,7 @@ from typing import List, Optional, Tuple
 META, CTRL, ALT, SHIFT = 0x10000000, 0x04000000, 0x08000000, 0x02000000
 MODS = [(META, "Super"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")]
 NAMED = {0x01000092: "Search", 0x20: "Space", 0x01000004: "Enter", 0x01000005: "Enter", 0x01000010: "Home", 0x01000011: "End",
-         0x01000000: "Esc", 0x01000001: "Tab", 0x01000003: "Backspace", 0x01000007: "Delete",
+         0x01000000: "Esc", 0x01000001: "Tab", 0x01000003: "Backspace", 0x01000007: "Del",
          0x01000006: "Insert", 0x01000016: "PgUp", 0x01000017: "PgDown", 0x01000012: "Left",
          0x01000013: "Up", 0x01000014: "Right", 0x01000015: "Down", 0x01000009: "Print",
          0x01000071: "Mute", 0x01000113: "MicMute"}

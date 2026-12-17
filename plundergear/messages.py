@@ -41,12 +41,12 @@ RULES = [
          "The drive had trouble reading or writing",
          "A drive answered with an error. Once can be a loose cable or a sleeping USB drive; again and again means "
          "the drive may be failing - save what matters and check its health.",
-         FIX, ("updates", "drivehealth"), "Drive health"),
+         FIX, ("drives", "health"), "Drive health"),
     Rule("fs", r"(BTRFS (error|critical)|EXT4-fs error|XFS .*(corruption|error)|F2FS-fs .*error)",
          "The file system found a problem",
          "Something on a drive's file system doesn't add up. Check the drive's health and keep a backup; a "
          "snapshot or a check of the drive may be needed.",
-         FIX, ("updates", "drivehealth"), "Drive health"),
+         FIX, ("drives", "health"), "Drive health"),
     Rule("oom", r"(Out of memory|oom-kill|oom_reaper|Killed process \d+|due to memory pressure|systemd-oomd.*Killed)",
          "A program was stopped because memory ran out",
          "The computer ran out of memory and closed a program to keep going. More swap (zram in Tweaks) helps, or "
@@ -67,7 +67,7 @@ RULES = [
          "Part of the system froze for a while",
          "The kernel saw something stuck for seconds. Once after heavy disk work can happen; often it points at a "
          "driver or a failing drive.",
-         LOOK, ("updates", "drivehealth"), "Drive health"),
+         LOOK, ("drives", "health"), "Drive health"),
     Rule("service", r"Failed to start (.+?)\.?$",
          "A service did not start",
          "A background program that should run did not start. The Services tab shows which, and can restart it.",
@@ -125,7 +125,7 @@ RULES = [
     Rule("smart", r"smartd.*(FAILURE|failed|Pending|Offline uncorrectable|unreadable|Prefail|prefailure)",
          "A drive warns that it is wearing out",
          "The drive's own health check found bad spots. Copy what matters off it soon and check its health.",
-         FIX, ("updates", "drivehealth"), "Drive health"),
+         FIX, ("drives", "health"), "Drive health"),
     Rule("sleep", r"(PM: .*(failed|error|abort)|Freezing .*failed|systemd-sleep.*(Failed|failed)|"
          r"(suspend|hibernat\w*|resume).*(failed|error))",
          "Sleep or waking up went wrong",

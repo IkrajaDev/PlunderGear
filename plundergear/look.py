@@ -613,6 +613,12 @@ def _halo_svg(text: str, size: float) -> str:
                           if x.split(":")[0].strip() not in ("fill", "stroke", "stroke-width", "fill-opacity"))
             el.set("style", st)
 
+    # an invisible placeholder frame (fill="none") stays invisible in GTK too: GTK's one-colour loader forces a
+    # fill on every path, so a 32 px hard disk became a solid mint square (user 12-17, the drive tiles)
+    for el in root.iter():
+        if (el.tag.split("}")[-1] in ("path", "rect", "circle", "ellipse", "polygon") and not len(el)
+                and (el.get("fill") or "").lower() == "none" and not (el.get("stroke") or el.get("style"))):
+            el.set("opacity", "0")
     for el in tops:
         if _no_paint(el) and not len(el):
             continue

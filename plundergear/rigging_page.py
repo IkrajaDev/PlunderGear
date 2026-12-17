@@ -2188,9 +2188,11 @@ class RiggingPage:
         return next((j for j in (inst.jobs if inst else []) if j.action == "tweaks"), None)
 
     def _build_tweaks(self):
+        """A switch on every line; what is flipped waits in one bar (Apply: one question, one password); the
+        recommended ones carry a star; the groups in one column, every line the same (user's pick, demo 12-17)."""
         from plundergear import tweaks
-        if not hasattr(self, "tw_picked"):
-            self.tw_picked = set()
+        if not hasattr(self, "tw_pending"):
+            self.tw_pending = {}             # id -> the state wanted (only the ones that differ from now)
         tws = getattr(self, "tw_list", None)
         if tws is None:
             sp = Gtk.Box(spacing=10)
@@ -2204,12 +2206,13 @@ class RiggingPage:
         if isinstance(tws, str):
             self.body.pack_start(_label("Couldn't read the settings: " + tws, "card-note", wrap=True), False, False, 0)
             return
-        job = self._tw_job()
-        busy = job is not None
+        busy = self._tw_job() is not None
         rec = tweaks.recommended(tws)
-        can = [t for t in tws if t.shown and not t.by_distro]
-        self.tw_picked &= {t.id for t in can}
-        picked = [t for t in can if t.id in self.tw_picked]
+        can = {t.id: t for t in tws if t.shown and not t.by_distro}
+        self.tw_pending = {k: v for k, v in self.tw_pending.items() if k in can and can[k].on != v}
+
+        def want(t):
+            return self.tw_pending.get(t.id, t.on)
 
         # -- restart to finish: on top, hard to miss, until the computer has started again
         waiting = tweaks.restart_needed()
@@ -2229,142 +2232,181 @@ class RiggingPage:
             rc.pack_end(rb, False, False, 0)
             self.body.pack_start(rc, False, False, 0)
 
-        # -- game ready at a glance
-        c = _card("hero", vertical=False, spacing=16)
-        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        if all(t.on for t in rec):
-            tb.pack_start(_label("✓ Your system is game ready", "hero-title"), False, False, 0)
-            tb.pack_start(_label(f"All {len(rec)} recommended settings are on. The rest below is up to you.",
-                                 "card-note", wrap=True), False, False, 0)
-        else:
-            done_n = len([t for t in rec if t.on])
-            tb.pack_start(_label("Make your PC game ready and fast", "hero-title"), False, False, 0)
-            ready = all(x.on or x.id in self.tw_picked for x in rec)
-            tb.pack_start(_label(f"{done_n} of {len(rec)} recommended settings are on." + " " +
-                                 ("The rest is picked - press Turn on." if ready else
-                                  "One click picks the rest - you see them before anything changes."),
-                                 "card-note", wrap=True), False, False, 0)
-        c.pack_start(tb, True, True, 0)
-        if not all(t.on or t.id in self.tw_picked for t in rec):
-            b = _button("Pick the recommended", "accent", icon="emblem-ok-symbolic", sensitive=not busy,
-                        cb=lambda: self._tw_pick_recommended(rec))
+        # -- one slim line: game ready or not, one button for the rest of the recommended
+        top = _card("check-row", vertical=False, spacing=14)
+        ok = all(want(t) for t in rec)
+        img = Gtk.Image.new_from_icon_name("emblem-ok-symbolic" if ok else "starred-symbolic", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(30)
+        img.get_style_context().add_class("card-icon")
+        top.pack_start(img, False, False, 0)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        on_n, all_n = len([t for t in rec if want(t)]), len(rec)
+        tb.pack_start(_label("Your system is game ready" if ok else "Not quite game ready yet", "card-value-sm",
+                             wrap=True), False, False, 0)
+        tb.pack_start(_label(f"{on_n} of {all_n} recommended settings on. ★ = recommended.", "card-note", wrap=True),
+                      False, False, 0)
+        top.pack_start(tb, True, True, 0)
+        if not ok:
+            b = _button("Turn on the recommended", "accent", icon="starred-symbolic", sensitive=not busy,
+                        cb=lambda: self._tw_flip({t.id: True for t in rec if not t.on}))
             b.set_valign(Gtk.Align.CENTER)
-            c.pack_end(b, False, False, 0)
-        self.body.pack_start(c, False, False, 0)
+            top.pack_end(b, False, False, 0)
+        self.body.pack_start(top, False, False, 0)
 
-        # -- what is ticked, and what to do with it (user 12-07: tick boxes, all / none in one click)
+        # -- the changes waiting: one bar, one question, one password
         if busy:
             bar = Gtk.Box(spacing=10)
             bar.get_style_context().add_class("snap-selbar")
             spin = Gtk.Spinner()
             spin.start()
             bar.pack_start(spin, False, False, 0)
-            bar.pack_start(_label("Changing the settings - the line below shows each step.", "card-value-sm"),
-                           False, False, 0)
+            bar.pack_start(_label("Changing the settings - the line below shows each step.", "card-value-sm",
+                                  wrap=True), False, False, 0)
             self.body.pack_start(bar, False, False, 0)
-        else:
-            bar = Gtk.Box(spacing=10)
+        elif self.tw_pending:
+            bar = Gtk.Box(spacing=12)
             bar.get_style_context().add_class("snap-selbar")
-            off, on = [t.id for t in picked if not t.on], [t.id for t in picked if t.on]
-            bar.pack_start(_label(f"{len(picked)} selected" if picked else "Tick what you want to change",
-                                  "card-value-sm", wrap=True), False, False, 4)
-            bar.pack_start(_button("Select all", "chip", sensitive=len(picked) < len(can),
-                                   cb=lambda: self._tw_pick({t.id for t in can})), False, False, 0)
-            bar.pack_start(_button("Clear selection", "chip", sensitive=bool(picked),
-                                   cb=lambda: self._tw_pick(set())), False, False, 0)
-            bar.pack_end(_button(f"Turn on {len(off)}" if off else "Turn on", "accent" if off else "chip", sensitive=bool(off),
-                                 cb=lambda: self._tw_apply({i: True for i in off})), False, False, 0)
-            bar.pack_end(_button(f"Turn off {len(on)}" if on else "Turn off", "chip", sensitive=bool(on),
-                                 cb=lambda: self._tw_apply({i: False for i in on})), False, False, 0)
+            n = len(self.tw_pending)
+            tbx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            tbx.pack_start(_label(f"{n} changes waiting" if n > 1 else "1 change waiting", "card-value-sm"),
+                           False, False, 0)
+            tbx.pack_start(_label(", ".join(tr(t.title) for t in tws if t.id in self.tw_pending), "card-note",
+                                  wrap=True), False, False, 0)
+            bar.pack_start(tbx, True, True, 4)
+            ap = _button("Apply", "accent", icon="emblem-ok-symbolic",
+                         cb=lambda: self._tw_apply(dict(self.tw_pending)))
+            ap.set_valign(Gtk.Align.CENTER)
+            bar.pack_end(ap, False, False, 0)
+            cn = _button("Cancel", "chip", cb=lambda: self._tw_flip(None))
+            cn.set_valign(Gtk.Align.CENTER)
+            bar.pack_end(cn, False, False, 0)
             self.body.pack_start(bar, False, False, 0)
 
-        # -- the groups
+        # -- the groups: one column, a quiet header each, every line the same
+        icons = {"speed": "speedometer", "memory": "media-flash-symbolic", "disk": "drive-harddisk-symbolic",
+                 "network": "network-wireless-symbolic", "updates": "system-software-update-symbolic",
+                 "everyday": "preferences-system-symbolic"}
         for gid, gtitle, _icon in tweaks.GROUPS:
             items = [t for t in tws if t.group == gid and t.shown]
             if not items:
                 continue
-            self.body.pack_start(_label(gtitle, "section-title"), False, False, 0)
-            card = _card(spacing=4)
+            head = Gtk.Box(spacing=10)
+            head.set_margin_top(10)
+            gim = Gtk.Image.new_from_icon_name(icons.get(gid, "preferences-system-symbolic"), Gtk.IconSize.MENU)
+            gim.set_pixel_size(18)
+            gim.get_style_context().add_class("card-icon")
+            head.pack_start(gim, False, False, 0)
+            head.pack_start(_label(tr(gtitle).upper(), "card-title"), False, False, 0)
+            self.body.pack_start(head, False, False, 0)
+            card = _card(spacing=0)
             for i, t in enumerate(items):
                 if i:
-                    card.pack_start(Gtk.Separator(), False, False, 2)
-                card.pack_start(self._tw_row(t, busy), False, False, 0)
+                    card.pack_start(Gtk.Separator(), False, False, 0)
+                card.pack_start(self._tw_row(t, want, busy), False, False, 0)
             self.body.pack_start(card, False, False, 0)
 
+        # -- what doesn't fit this computer: folded away
         hidden = [t for t in tws if not t.shown and t.why_hidden]
         if hidden:
-            self.body.pack_start(_label("Not shown: " + " · ".join(f"{t.title} ({t.why_hidden.rstrip('.')})"
-                                                                     for t in hidden), "card-note", wrap=True),
-                                 False, False, 0)
+            ex = Gtk.Expander()
+            n = len(hidden)
+            ex.set_label(f"{n} settings don't fit this computer" if n > 1 else "1 setting doesn't fit this computer")
+            ex.get_style_context().add_class("card-note")
+
+            def fill(e, _p):                 # built when opened: a folded label has no room (the cut-text check)
+                if e.get_expanded() and e.get_child() is None:
+                    hb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    hb.set_margin_top(6)
+                    for t in hidden:
+                        hb.pack_start(_label(tr(t.title) + " – " + tr(t.why_hidden), "card-note", wrap=True),
+                                      False, False, 0)
+                    e.add(hb)
+                    hb.show_all()
+            ex.connect("notify::expanded", fill)
+            self.body.pack_start(ex, False, False, 0)
         # the game fixes live in Gun deck - one place each
-        g = _card("check-row", vertical=False, spacing=12)
+        g = Gtk.Box(spacing=12)
         g.pack_start(_label(("Game fixes (memory map limit, open files, ntsync, 32-bit packages) are in Gaming → "
                              "Check-up."), "card-note", wrap=True), True, True, 0)
-        top = self.widget.get_toplevel()
-        if hasattr(top, "_goto"):
-            g.pack_end(_button("Open", "chip", cb=lambda: top._goto("gundeck", "checkup")), False, False, 0)
+        top_w = self.widget.get_toplevel()
+        if hasattr(top_w, "_goto"):
+            ob = _button("Open", "chip", cb=lambda: top_w._goto("gundeck", "checkup"))
+            ob.set_valign(Gtk.Align.CENTER)
+            g.pack_end(ob, False, False, 0)
         self.body.pack_start(g, False, False, 0)
 
     def _tw_reboot(self):
         from plundergear import power
         power.restart(self.widget, text="Save your work first - open programs close.")
 
-    def _tw_pick(self, ids):
-        self.tw_picked = set(ids)
+    def _tw_flip(self, changes):
+        """changes: {id: wanted} added to what waits; None = forget all."""
+        if changes is None:
+            self.tw_pending = {}
+        else:
+            self.tw_pending.update(changes)
         self.show_tab("tweaks")
 
-    def _tw_pick_recommended(self, rec):
-        self._tw_pick({t.id for t in rec if not t.on})
-
-    def _tw_row(self, t, busy) -> Gtk.Widget:
-        row = Gtk.Box(spacing=14)
-        row.set_margin_top(6)
-        row.set_margin_bottom(6)
-        ck = Gtk.CheckButton()
-        ck.set_active(t.id in self.tw_picked)
-        ck.set_valign(Gtk.Align.CENTER)
-        ck.set_sensitive(not busy and not t.by_distro)
-        ck.get_accessible().set_name(tr(t.title))
-        ck.connect("toggled", lambda c, tid=t.id: (
-            self.tw_picked.add(tid) if c.get_active() else self.tw_picked.discard(tid),
-            GLib.idle_add(lambda: self.show_tab("tweaks") and False)))
-        row.pack_start(ck, False, False, 0)
-        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        tb.pack_start(_label(t.title, "card-value-sm"), False, False, 0)
-        # the badges: one column at the right, the same width on every line
-        tags = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        tags.set_size_request(118, -1)
-        tags.set_valign(Gtk.Align.CENTER)
+    def _tw_row(self, t, want, busy) -> Gtk.Widget:
+        r = Gtk.Box(spacing=12)
+        r.set_margin_top(9)
+        r.set_margin_bottom(9)
+        # a dot on a line that is flipped but not applied yet; its place is kept on every line
+        dot = _label("●", "app-state warn", xalign=0.5)
+        dot.set_size_request(16, -1)
+        dot.set_opacity(1.0 if t.id in self.tw_pending else 0.0)
+        r.pack_start(dot, False, False, 0)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        tb.pack_start(_label(t.title, "card-value-sm", wrap=True), False, False, 0)
         from plundergear import drydock
-        distro = drydock.system_name()
-        for show, text, css in ((True, "ON" if t.on else "OFF", "src-tag src-tag-on" if t.on else "src-tag"),
-                                (t.by_kernel, "BY THE KERNEL", "news-tag news-tag-new"),
-                                (bool(t.by_distro) and not t.by_kernel, f"BY {distro.upper()}",
-                                 "news-tag news-tag-new"),
-                                (t.recommended and t.shown and not t.by_distro, "RECOMMENDED",
-                                 "news-tag news-tag-new"),
-                                (t.level == "advanced", "ADVANCED", "news-tag")):
-            if show:
-                tag = _label(text, css, xalign=0.5)
-                tag.set_halign(Gtk.Align.CENTER)
-                tags.pack_start(tag, False, False, 0)
-        tb.pack_start(_label(t.note + (" Needs a restart." if t.restart and not t.by_distro else ""), "card-note",
-                             wrap=True), False, False, 0)
         if t.by_kernel:
-            tb.pack_start(_label("Your kernel does this already.", "app-state ok", wrap=True), False, False, 0)
+            note = tr("Your kernel does this already.")
         elif t.by_distro:
-            tb.pack_start(_label(f"{distro} does this already ({t.by_distro}) - PlunderGear leaves it to it.",
-                                 "app-state ok", wrap=True), False, False, 0)
-        row.pack_start(tb, True, True, 0)
-        row.pack_end(tags, False, False, 0)
-        # a click on the row (not the tick): its window, what it does exactly (user 12-09; the "i" went)
+            note = tr("{0} does this already.").format(drydock.system_name())
+        else:
+            note = tr(t.note)
+        nl = _label(note, "card-note")
+        nl.set_ellipsize(Pango.EllipsizeMode.END)
+        tb.pack_start(nl, False, False, 0)
         ev = Gtk.EventBox()
-        ev.add(row)
-        ev.set_tooltip_text("Click to read what it does")
+        ev.add(tb)
+        tip = tr(t.note) + (" " + tr("Needs a restart.") if t.restart and not t.by_distro else "")
+        ev.set_tooltip_text(tip + "\n\n" + tr("Click to read what it does"))
         ev.connect("realize", lambda w: w.get_window().set_cursor(
             Gdk.Cursor.new_from_name(w.get_display(), "pointer")))
         ev.connect("button-release-event", lambda _w, e, t=t: e.button == 1 and self._tw_show(t))
-        return ev
+        r.pack_start(ev, True, True, 0)
+        # the star's place is kept on every line, so the switches stand in one column (user 12-17)
+        st = _label("★", "card-note", xalign=0.5)
+        st.set_size_request(18, -1)
+        st.set_valign(Gtk.Align.CENTER)
+        if t.recommended and not t.by_distro:
+            st.set_tooltip_text(tr("Recommended"))
+        else:
+            st.set_opacity(0.0)
+        r.pack_end(st, False, False, 0)
+        if t.by_distro or t.by_kernel:
+            ok = _label("✓", "card-icon", xalign=0.5)
+            ok.set_size_request(48, -1)
+            ok.set_valign(Gtk.Align.CENTER)
+            r.pack_end(ok, False, False, 0)
+        else:
+            sw = Gtk.Switch()
+            sw.set_active(want(t))
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.set_sensitive(not busy)
+            sw.get_accessible().set_name(tr(t.title))
+
+            def flip(w, _p, t=t):
+                v = w.get_active()
+                if v == t.on:
+                    self.tw_pending.pop(t.id, None)
+                else:
+                    self.tw_pending[t.id] = v
+                GLib.idle_add(lambda: self.show_tab("tweaks") and False)
+            sw.connect("notify::active", flip)
+            r.pack_end(sw, False, False, 0)
+        return r
 
     def _tw_show(self, t):
         from plundergear import tweaks_dialog
@@ -2404,7 +2446,7 @@ class RiggingPage:
                   SourceRef("pacman", "tweaks"))
         job.changes = dict(changes)
         self.cargo.installer.add(job)
-        self.tw_picked = set()
+        self.tw_pending = {}
         self.show_tab(back_to)
 
         def tick():

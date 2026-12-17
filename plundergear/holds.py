@@ -368,6 +368,88 @@ def _part(c: dict, start: int, size: int) -> Part:
 
 # --- health (UDisks2, no root) -------------------------------------------------------------------
 
+# the drive's own counters (moved, waiting sectors) as Bad sectors just read them (smartctl, as root), with when:
+# UDisks2 reads SMART only every 10 minutes, so after a fix the drive's card still said "5 waiting" (friend's
+# WD drive 12-17). Used until UDisks2 has read it again itself.
+FRESH: Dict[str, Tuple[float, int, int]] = {}
+HEALTH_HOOKS: List = []         # called (on the window's thread) when a drive's counters changed: pages read again
+
+
+def _drive_object(bus, path: str) -> Tuple[str, Dict]:
+    from gi.repository import Gio
+    objects = bus.call_sync("org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
+                            "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, 8000, None).unpack()[0]
+    for _p, ifaces in objects.items():
+        blk = ifaces.get("org.freedesktop.UDisks2.Block")
+        if blk and bytes(blk.get("Device", b"")).rstrip(b"\0").decode(errors="replace") == path:
+            drive = blk.get("Drive", "/")
+            return drive, objects.get(drive, {})
+    return "/", {}
+
+
+def smart_update(path: str) -> bool:
+    """Asks UDisks2 to read the drive's SMART now (a local user may, no password) - worker thread."""
+    try:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        drive, ifs = _drive_object(bus, path)
+        for iface in ("org.freedesktop.UDisks2.Drive.Ata", "org.freedesktop.UDisks2.NVMe.Controller"):
+            if iface in ifs:
+                bus.call_sync("org.freedesktop.UDisks2", drive, iface, "SmartUpdate", GLib.Variant("(a{sv})", ({},)),
+                              None, Gio.DBusCallFlags.NONE, 30000, None)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def counters_read(path: str, realloc: int, pending: int):
+    """Bad sectors read the drive's counters (window's thread): kept for the cards, UDisks2 asked to read them
+    too, and the pages that show drives read again."""
+    import time
+    FRESH[path] = (time.time(), realloc, pending)
+
+    def work():
+        smart_update(path)
+        from gi.repository import GLib
+        for hook in list(HEALTH_HOOKS):
+            GLib.idle_add(hook)
+    threading.Thread(target=work, daemon=True).start()
+
+def link_speed(disk: "Disk") -> Dict:
+    """How the drive is connected: {"now": "SATA 6 Gb/s", "best": "...", "slow": bool, "why": str} or {}.
+    SATA: the link's speed against what the port can do; NVMe: PCIe speed and lanes against the drive's own."""
+    name = disk.name
+    try:
+        real = os.path.realpath(f"/sys/block/{name}/device")
+        if name.startswith("nvme"):
+            base = real
+            for _ in range(4):                       # .../nvme0 -> the PCI device holding the link files
+                if os.path.exists(os.path.join(base, "current_link_speed")):
+                    break
+                base = os.path.dirname(base)
+            rd = lambda f: open(os.path.join(base, f)).read().strip()   # noqa: E731
+            cs, cw, ms, mw = rd("current_link_speed"), rd("current_link_width"), rd("max_link_speed"), rd("max_link_width")
+            gen = {"2.5": "1.0", "5.0": "2.0", "8.0": "3.0", "16.0": "4.0", "32.0": "5.0", "64.0": "6.0"}
+            g = lambda v: gen.get(v.split()[0], v.split()[0])            # noqa: E731
+            now, best = f"PCIe {g(cs)} x{cw}", f"PCIe {g(ms)} x{mw}"
+            slow = int(cw or 0) < int(mw or 0)
+            return {"now": now, "best": best, "slow": slow}
+        m = re.search(r"/ata(\d+)/", real)
+        if not m:
+            return {}
+        link = f"/sys/class/ata_link/link{m.group(1)}"
+        spd = open(f"{link}/sata_spd").read().strip()             # "6.0 Gbps" / "<unknown>"
+        cap = open(f"{link}/hw_sata_spd_limit").read().strip() if os.path.exists(f"{link}/hw_sata_spd_limit") else ""
+        if not spd[:1].isdigit():
+            return {}
+        f = lambda v: f"SATA {v.split()[0].rstrip('0').rstrip('.')} Gb/s"   # noqa: E731
+        slow = bool(cap[:1].isdigit()) and float(spd.split()[0]) < float(cap.split()[0])
+        return {"now": f(spd), "best": f(cap) if cap[:1].isdigit() else "", "slow": slow}
+    except (OSError, ValueError):
+        return {}
+
+
 def read_health(disks: List[Disk]) -> None:
     """SMART values for each drive, from UDisks2 (it polls them itself). Fills disk.health with
     ok (True / False / None), temp (°C), hours, wear (% used, NVMe), bad (bad sectors / media errors),
@@ -444,8 +526,16 @@ def read_health(disks: List[Disk]) -> None:
                     h["realloc"] = int(by_id[5][6])
                 if 197 in by_id:
                     h["pending"] = int(by_id[197][6])
+                if 199 in by_id:                     # transfer (UDMA CRC) errors: the cable / port, not the drive
+                    h["crc"] = int(by_id[199][6])
+                if 193 in by_id:                     # head load / unload cycles (HDD parking)
+                    h["parks"] = int(by_id[193][6])
             except Exception:
                 pass
+            fresh = FRESH.get(disk.path)
+            if fresh and fresh[0] > (ata.get("SmartUpdated") or 0):    # newer than what UDisks2 has
+                h["realloc"], h["pending"] = fresh[1], fresh[2]
+                h["bad"] = (fresh[1] + fresh[2]) or None
             h["ok"] = not failing and not h.get("bad")
             if failing:
                 h["note"] = "The drive says it is failing. Copy what's on it now."

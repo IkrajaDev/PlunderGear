@@ -43,8 +43,10 @@ SIDEBAR = [
      [("tweaks", "Tweaks", "rigging", "tweaks"), ("kernels", "Kernels", "rigging", "kernels"),
       ("grub", "GRUB", "rigging", "grub"),
       ("commands", "Commands", "drydock", "commands"), ("reinstall", "Backup", "reinstall", "reinstall")]),
-    ("drives", "Drives", "Drives and mounting", "drive-multidisk-symbolic",
-     [("drives", "Drives", "holds", None), ("health", "Health", "drydock", "drivehealth")]),
+    ("drives", "Drives", "Health, fixes, partitions", "drive-multidisk-symbolic",
+     [("overview", "Overview", "drivespg", "overview"), ("health", "Health", "drivespg", "health"),
+      ("drives", "Partitions", "holds", None), ("tools", "Tools", "drivespg", "tools"),
+      ("auto", "Settings", "drivespg", "auto")]),
     ("group", "PLUNDERGEAR"),
     ("settings", "Settings", "Language, text size, updates", "emblem-system-symbolic",
      [("general", "General", "prefs", "general"), ("system", "System", "prefs", "system"),
@@ -68,7 +70,8 @@ BY_KEY = {s[0]: s for s in ITEMS}
 
 # the old pages' names and tabs (Deck cards, First aid links, the tray button ...) -> (section, tab)
 _OLD_PAGE = {"deck": "deck", "cargo": "programs", "holds": "drives", "gundeck": "gaming"}
-_OLD_TAB = {("drydock", "health"): ("fixit", "services"), ("drydock", None): ("updates", "updates")}
+_OLD_TAB = {("drydock", "health"): ("fixit", "services"), ("drydock", None): ("updates", "updates"),
+            ("drydock", "drivehealth"): ("drives", "health")}
 
 
 def place(page: str, tab: Optional[str] = None) -> Tuple[str, Optional[str]]:
