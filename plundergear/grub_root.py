@@ -28,6 +28,7 @@ GRUB_DEFAULT = "/etc/default/grub"
 GRUB_CFG = "/boot/grub/grub.cfg"
 GRUB_D = "/etc/grub.d"
 PROXY = os.path.join(GRUB_D, "09_plundergear_menu")
+PROXY_END = os.path.join(GRUB_D, "99_plundergear_end")      # link to PROXY: see grub_proxy.py
 KEEP_DIR = "/var/lib/plundergear/grub"
 ORIGINAL = os.path.join(KEEP_DIR, "timeout-original.json")
 ENV = dict(os.environ, LC_ALL="C", PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin")
@@ -215,13 +216,17 @@ def _keep_original(default_text: str):
 
 def _proxy_off():
     """Our script out, the scripts it ran executable again."""
-    st = proxy_state()
-    for n in st.get("proxied") or []:
-        p = os.path.join(GRUB_D, n)
-        if os.path.isfile(p):
-            mode = os.stat(p).st_mode & 0o7777
-            os.chmod(p, mode | ((mode & 0o444) >> 2))          # executable wherever it is readable
+    _proxy_mod().executable_again(GRUB_D, proxy_state().get("proxied") or [])
+    _gone(PROXY_END)
     _gone(PROXY)
+
+
+def _end_link():
+    """99_plundergear_end -> our menu script (missing in menus made before 0.4.1)."""
+    if os.path.islink(PROXY_END) and os.readlink(PROXY_END) == os.path.basename(PROXY):
+        return
+    _gone(PROXY_END)
+    os.symlink(os.path.basename(PROXY), PROXY_END)
 
 
 def _proxy_on(order, hidden, names):
@@ -230,11 +235,32 @@ def _proxy_on(order, hidden, names):
     line = "STATE = " + json.dumps(st) + "  # PLUNDERGEAR-STATE"
     text = re.sub(r"^STATE = .*  # PLUNDERGEAR-STATE$", lambda _m: line, src, count=1, flags=re.M)  # \u as it is
     _write(PROXY, text, 0o755)
+    _end_link()
+
+
+def refresh() -> str:
+    """The menu script of an older PlunderGear written again as this version has it, the choices kept, and the menu
+    made with it. "" = done, else why not (then everything is as it was)."""
+    before, bits, had_end = _read(PROXY), _exec_bits(), os.path.lexists(PROXY_END)
+    st = proxy_state()
+    if not before:
+        return ""
+    if not st:
+        return "PlunderGear's menu script can't be read - set the menu again on the GRUB tab."
+    _proxy_on(st.get("order") or [], st.get("hidden") or [], st.get("names") or {})
+    why = _make_menu()
+    if why:
+        _write(PROXY, before, 0o755)
+        if not had_end:
+            _gone(PROXY_END)
+        _put_bits(bits)
+    return why
 
 
 def _change(order, hidden, timeout, restore=False, flat=None, names=None) -> int:
     default_before = _read(GRUB_DEFAULT)
     proxy_before = _read(PROXY) if os.path.isfile(PROXY) else None
+    had_end = os.path.lexists(PROXY_END)
     bits = _exec_bits()
     _keep_original(default_before)
     d = default_before
@@ -266,6 +292,10 @@ def _change(order, hidden, timeout, restore=False, flat=None, names=None) -> int
             _gone(PROXY)
         else:
             _write(PROXY, proxy_before, 0o755)
+            if had_end:
+                _end_link()
+        if not had_end:
+            _gone(PROXY_END)
         _put_bits(bits)
         say("@@FAIL " + why)
         return 1

@@ -294,17 +294,36 @@ def _screenshots(comp, limit: int = 5) -> List[str]:
     return out
 
 
+def _components(xml_gz: Path):
+    """The file's <component>s one at a time, each thrown away after its use. The whole Flathub file as one tree took
+    300 MB that Python never gave back to the system (12-29: 471 MB idle in the tray, 180 MB with this)."""
+    with gzip.open(xml_gz) as fh:
+        depth, root = 0, None
+        for ev, el in ET.iterparse(fh, events=("start", "end")):
+            if ev == "start":
+                depth += 1
+                root = el if root is None else root
+                continue
+            depth -= 1
+            if depth == 1:                       # a child of the root is complete
+                if el.tag == "component":
+                    yield el
+                root.clear()
+
+
 def _parse_appstream(xml_gz: Path, icon_dir: Path) -> Iterable[dict]:
     try:
-        with gzip.open(xml_gz) as fh:
-            root = ET.parse(fh).getroot()
+        return _parse_components(_components(xml_gz), icon_dir)
     except (OSError, ET.ParseError, EOFError):
         return []
+
+
+def _parse_components(comps, icon_dir: Path) -> List[dict]:
     out = []
     # a tool without a window (MangoHud) is a "generic" component - taken only for our picks, for its
     # real icon and texts (the rest of the generic ones are libraries, drivers, codecs)
     pick_pkgs = {n for p in catalog.PICKS for k, n in p.sources if k == "pacman"}
-    for comp in root.findall("component"):
+    for comp in comps:
         ctype = comp.get("type")
         if ctype not in ("desktop-application", "desktop", "console-application") and not (
                 ctype in (None, "generic") and (comp.findtext("pkgname") or "").strip() in pick_pkgs):

@@ -71,24 +71,33 @@ def _head(text):
     return lb
 
 
+NO_SMART = "This drive doesn't tell how it is (no SMART)."
+LOST = "The disk service lost sight of this drive - its health can't be read right now."
+
+
 def drive_icon(d) -> str:
     if d.kind in ("usb", "sd"):
         return "drive-removable-media-symbolic"
     return "drive-harddisk-symbolic" if d.kind == "hdd" else "drive-harddisk-solidstate-symbolic"
 
 
+def about(p, d) -> bool:
+    """The problem is this drive's (two drives of one model have the same name: the device tells them apart)."""
+    return p.dev == d.path if p.dev else bool(p.drive) and p.drive == d.model
+
+
 def verdict(d, problems) -> tuple:
     """(level ok/warn/bad, tag text, one line) for a drive."""
     h = d.health or {}
-    mine = [p for p in problems if p.drive and p.drive == d.model]
+    mine = [p for p in problems if about(p, d)]
     if h.get("ok") is False:
         return "bad", "PROBLEM", h.get("note") or "The drive reports a problem."
     if any(p.level == drive_checks.FIX for p in mine):
-        return "warn", "NEEDS YOU", mine[0].title
+        return "warn", "NEEDS YOU", next(p.title for p in mine if p.level == drive_checks.FIX)
     if mine:
         return "warn", "WORTH A LOOK", mine[0].title
     if h.get("ok") is None:
-        return "", "NOT KNOWN", "This drive doesn't tell how it is (no SMART)."
+        return "", "NOT KNOWN", NO_SMART
     return "ok", "HEALTHY", "Every counter is fine."
 
 
@@ -148,7 +157,7 @@ class DrivesPage:
         self.links: Dict[str, Dict] = {}
         self.state: Dict = {}
         self.loaded = False
-        self.loading = False
+        self.loading = self._again = False
         self.on_count = None                     # the sidebar badge
         self.widget = Gtk.ScrolledWindow()
         self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -258,10 +267,19 @@ class DrivesPage:
 
     def reload(self, force: bool = False):
         if self.loading:
+            self._again = True                   # something changed meanwhile: once more after this one
             return False
-        self.loading = True
+        self.loading, self._again = True, False
 
         def work():
+            try:
+                read()
+            except Exception as e:     # noqa: BLE001 - else "Looking at the drives…" would stay for good
+                import traceback
+                traceback.print_exc()
+                GLib.idle_add(self._read_failed, str(e))
+
+        def read():
             disks = holds.read_disks()
             holds.read_health(disks)
             hist = drive_checks.record(disks)
@@ -279,8 +297,20 @@ class DrivesPage:
         threading.Thread(target=work, daemon=True).start()
         return False
 
+    def _read_failed(self, _why) -> bool:
+        self.loading = False
+        if not self.loaded:
+            for c in self.body.get_children():
+                self.body.remove(c)
+            self.body.pack_start(_label("The drives couldn't be read - press Check again.", "card-value-sm", wrap=True),
+                                 False, False, 0)
+            self.body.show_all()
+        return False
+
     def _loaded(self, disks, hist, probs, links, state):
         self.loading = False
+        if self._again:
+            GLib.idle_add(self.reload)
         self.loaded = True
         self.disks, self.hist, self.problems, self.links, self.state = disks, hist, probs, links, state
         self._sig = self._signature()
@@ -315,6 +345,9 @@ class DrivesPage:
         return self.widget.get_toplevel()
 
     def tool(self, key: str, disk=None, args=None):
+        if key == "diskservice":                 # nothing to ask: one step, the page reads again after it
+            self._set({"do": "diskservice"}, "Disk service")
+            return
         drive_tools.open_tool(key, self._parent(), self, disk, args)
 
     # ------------------------------------------------------------ Overview
@@ -327,7 +360,7 @@ class DrivesPage:
                               "warn" if self.problems else "card-icon"), False, False, 0)
         tt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         n = len(self.problems)
-        tt.pack_start(_label(tr("{0} things need you").format(n) if n > 1 else "1 thing needs you" if n else
+        tt.pack_start(_label(tr("{0} things need you").format(n) if n > 1 else "One thing needs you" if n else
                              "Every drive is fine", "hero-title", wrap=True), False, False, 0)
         bits = []
         if fix:
@@ -376,7 +409,7 @@ class DrivesPage:
         txt.pack_start(line, False, False, 0)
         txt.pack_start(_label(p.why, "card-note", wrap=True), False, False, 0)
         row.pack_start(txt, True, True, 0)
-        disk = next((d for d in self.disks if d.model == p.drive), None)
+        disk = next((d for d in self.disks if about(p, d)), None)
         row.pack_end(_button(p.action, "accent" if hot else "chip", cb=lambda: self.tool(p.tool, disk, p.args)), False, False, 0)
         return row
 
@@ -487,9 +520,10 @@ class DrivesPage:
                     row.pack_start(_label(f"{tr(cap)}: {val} – {tr(why[0])}", "card-note", wrap=True), True, True, 0)
                     b.pack_start(row, False, False, 0)
         else:
-            b.pack_start(_label("This drive doesn't tell how it is (no SMART).", "card-note"), False, False, 0)
+            b.pack_start(_label(NO_SMART if not (d.health or {}).get("lost") else LOST, "card-note", wrap=True),
+                         False, False, 0)
         for p in self.problems:
-            if p.drive == d.model:
+            if about(p, d):
                 b.pack_start(self._problem_row(p), False, False, 0)
         two = Cols(2, spacing=12)
         tr_card = _card(spacing=8)
@@ -498,17 +532,20 @@ class DrivesPage:
         tr_card.pack_start(_label(tr("LAST 30 DAYS · {0}").format(tr(name).upper()) if key else "LAST 30 DAYS", "card-title"),
                            False, False, 0)
         if len(s) >= 2:
-            grown = s[-1][1] - s[0][1]
+            grown, days = s[-1][1] - s[0][1], drive_checks.span_days(s)
             tr_card.pack_start(Trend([v for _d, v in s], "warn" if grown > 0 and key != "wear" else "ok"), False, False, 0)
-            tr_card.pack_start(_label(tr("Grew by {0} in {1} days.").format(f"{grown:g}", len(s)) if grown > 0 else
-                                      tr("No change in {0} days.").format(len(s)), "card-note", wrap=True), False, False, 0)
+            tr_card.pack_start(_label(tr("Grew by {0} in {1} days.").format(f"{grown:g}", days) if grown > 0 else
+                                      tr("No change in {0} days.").format(days), "card-note", wrap=True), False, False, 0)
         else:
             tr_card.pack_start(_label("PlunderGear writes the counters down once a day - the line shows up from "
                                       "tomorrow.", "card-note", wrap=True), False, False, 0)
         two.add_cell(tr_card)
         st = _card(spacing=8)
         st.pack_start(_label("SMART SELF-TEST", "card-title"), False, False, 0)
-        if d.kind in ("usb", "sd") or (d.health or {}).get("ok") is None:
+        if (d.health or {}).get("lost"):
+            st.pack_start(_label("It can be started once the disk service sees the drive again.", "card-note", wrap=True),
+                          False, False, 0)
+        elif d.kind in ("usb", "sd") or (d.health or {}).get("ok") is None:
             st.pack_start(_label("This drive can't test itself.", "card-note", wrap=True), False, False, 0)
         else:
             st.pack_start(_label("The drive checks itself. You can keep using the computer.", "card-note", wrap=True), False, False, 0)
@@ -524,9 +561,11 @@ class DrivesPage:
                 st.pack_start(bar, False, False, 0)
                 self._test_ui = (d.path, lbl, bar)
             else:
-                last = drive_tools.test_text((self.state.get("tests") or {}).get(d.path, ("", None))[0])
+                said = (self.state.get("tests") or {}).get(d.path, ("", None))[0]
+                last = drive_tools.test_text(said)
                 if last:
-                    st.pack_start(_label(last, "card-value" + (" warn" if "FAILED" in last else ""), wrap=True),
+                    st.pack_start(_label(last, "card-value" + (" warn" if drive_tools.test_kind(said) == "failed" else ""),
+                                         wrap=True),
                                   False, False, 0)
                 tb = _button("Start a test…", "accent", cb=lambda: self.tool("selftest", d))
                 tb.set_halign(Gtk.Align.START)
@@ -692,7 +731,7 @@ class DrivesPage:
         b.pack_start(_head("POWER AND STEADINESS"), False, False, 0)
         for d in self.disks:
             if d.kind == "nvme":
-                ctrl = d.name.rsplit("n", 1)[0]          # nvme0n1 -> nvme0 (the controller)
+                ctrl = holds.nvme_ctrl(d.name)           # nvme0n1 -> nvme0 (the controller)
                 if not os.path.exists(f"/sys/class/nvme/{ctrl}/power/pm_qos_latency_tolerance_us") \
                         and not st.get("apst_off", {}).get(d.serial.strip()):
                     continue                             # no power saving to switch (VMs, some drives)
@@ -734,8 +773,14 @@ class DrivesPage:
 
     def _set(self, plan: dict, title: str, parts=()):
         need = [p for p in parts if not shutil.which(p)]
-        run_root(self, plan, title, need)
-        GLib.timeout_add_seconds(4, lambda: (self.reload(), False)[1])
+        job = run_root(self, plan, title, need)
+
+        def over() -> bool:                      # read again when it is done - or not (a switch goes back then)
+            if job.state in ("waiting", "running"):
+                return True
+            self.reload()
+            return False
+        GLib.timeout_add(500, over)
 
     # ------------------------------------------------------------ Boot stick
     def _stick(self):
@@ -752,7 +797,7 @@ class DrivesPage:
         hero.pack_start(tt, True, True, 0)
         hero.pack_end(_button("Refresh", cb=lambda: self.reload(force=True)), False, False, 0)
         b.pack_start(hero, False, False, 0)
-        sticks = [d for d in self.disks if (d.removable or d.kind in ("usb", "sd")) and not d.system]
+        sticks = [d for d in self.disks if d.stick and not d.system]
         if not sticks:
             e = _card("check-row", spacing=10)
             im = _icon("drive-removable-media-symbolic", 56, "card-note")

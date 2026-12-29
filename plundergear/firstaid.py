@@ -153,6 +153,20 @@ def check() -> List[Problem]:
                            ", ".join(t for _i, t in old_tw) + ".",
                            "Writes them again correctly - nothing else changes.",
                            "tweaks-refresh", "Update them"))
+    from plundergear import drives_root, grub
+    if grub.menu_script_old():
+        snaps = os.path.exists("/etc/grub.d/41_snapshots-btrfs")
+        out.append(Problem("own-old", "The start-up menu misses new snapshots" if snaps else
+                           "The start-up menu's script is from an older PlunderGear",
+                           "An older PlunderGear left GRUB's own scripts switched off, so snapshots made since then "
+                           "aren't in the start-up menu." if snaps else
+                           "An older PlunderGear left GRUB's own scripts switched off for other programs.",
+                           "Writes PlunderGear's menu script again and makes the menu with it. Your order, names and "
+                           "hidden entries stay.", "own-old"))
+    elif drives_root.hdd_wake_old():
+        out.append(Problem("own-old", "Hard disk settings are lost after sleep",
+                           "Head parking and spin down go back to the factory setting when the computer wakes up.",
+                           "Sets them again each time it wakes up.", "own-old"))
     pacnew = glob.glob("/etc/**/*.pacnew", recursive=True)
     if pacnew:
         out.append(Problem("pacnew", f"{len(pacnew)} new settings file{'s' if len(pacnew) > 1 else ''} to look at",

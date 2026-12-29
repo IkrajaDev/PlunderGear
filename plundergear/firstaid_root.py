@@ -140,7 +140,7 @@ def running_kernel() -> str:
 VERSION_RE = r"\d[0-9A-Za-z.+_~]*-\d+(\.\d+)?"
 HOLD_STATE = "/var/lib/plundergear/kernel-hold.json"
 FIX_IDS = ("dblock", "keyring", "keyring-reset", "badpkg", "update-conflicts", "finish-update", "initramfs",
-           "bootmenu", "clock", "orphans", "flatpak", "netretry")
+           "bootmenu", "clock", "orphans", "flatpak", "netretry", "own-old")
 NET_ERRORS = ("Could not resolve host", "Temporary failure in name resolution", "Network is unreachable",
               "Name or service not known", "Couldn't resolve host", "Failed to connect to")
 NETRETRY_DROPIN = "plundergear-retry.conf"
@@ -367,6 +367,32 @@ def sdboot_entries(removed: str = ""):
 
 
 # ------------------------------------------------------------------ fixes
+def _beside(name: str):
+    """Another root module of PlunderGear next to this file (python3 -I has no package path)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "plundergear_" + name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def own_refresh() -> int:
+    """What an older PlunderGear put on the system and this version does better, written again (choices kept)."""
+    code = 0
+    grub, drives = _beside("grub_root"), _beside("drives_root")
+    if os.path.isfile(grub.PROXY):
+        say("The start-up menu's script, then the menu itself")
+        why = grub.refresh()
+        if why:
+            say(why)
+            code = 1
+    if drives.hdd_wake_old():
+        say("Hard disk settings: set again after sleep too")
+        drives.hdd_wake()
+    return code
+
+
 def fix(fid: str) -> int:
     say(f"@@FIX {fid}")
     if fid == "dblock":
@@ -440,6 +466,8 @@ def fix(fid: str) -> int:
     if fid == "bootmenu":
         regen_boot()
         return 0
+    if fid == "own-old":
+        return own_refresh()
     if fid == "clock":
         run(["timedatectl", "set-ntp", "true"])
         return run(["systemctl", "restart", "systemd-timesyncd.service"]).returncode

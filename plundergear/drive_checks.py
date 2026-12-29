@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from plundergear import holds
+
 FIX, LOOK = "fix", "look"
 NET_FS = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "davfs", "9p", "virtiofs", "glusterfs", "ceph")
 NOT_DEVICES = ("tmpfs", "proc", "sysfs", "devtmpfs", "devpts", "efivarfs", "securityfs", "cgroup", "cgroup2",
@@ -29,6 +31,7 @@ class Problem:
     tool: str = ""          # the tool window that fixes it (drive_tools.TOOLS key)
     action: str = "Fix it"  # its button
     args: Dict = field(default_factory=dict)
+    dev: str = ""           # the drive itself (/dev/sda): two drives of one model have the same name
 
 
 # ------------------------------------------------------------------ what exists
@@ -158,7 +161,18 @@ def record(disks) -> Dict[str, List]:
 
 
 def series(data: Dict[str, List], disk, key: str, days: int = 30) -> List[Tuple[str, float]]:
-    return [(r[0], r[1][key]) for r in data.get(drive_id(disk), [])[-days:] if key in r[1]]
+    """The counter's rows of the last `days` DAYS (a day PlunderGear didn't run has no row)."""
+    since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
+    return [(r[0], r[1][key]) for r in data.get(drive_id(disk), []) if r[0] >= since and key in r[1]]
+
+
+def span_days(s: List[Tuple[str, float]]) -> int:
+    """Days from the first row to the last one, both counted."""
+    try:
+        a, b = (time.mktime(time.strptime(x[0], "%Y-%m-%d")) for x in (s[0], s[-1]))
+        return round((b - a) / 86400) + 1
+    except (ValueError, IndexError):
+        return len(s)
 
 
 def grew(data: Dict[str, List], disk, key: str, days: int = 30) -> int:
@@ -288,39 +302,48 @@ def _writable(disks) -> List[Problem]:
         out.append(Problem(f"owner:{mnt}", FIX, f"You can't write to {mnt}",
                            "It belongs to the system administrator (root), so Steam and other programs can't put games "
                            "or files there.", d.model if d else "", "owner", "Make it mine",
-                           {"mnt": mnt, "dev": dev, "fs": typ}))
+                           {"mnt": mnt, "dev": dev, "fs": typ}, dev=d.path if d else ""))
     return out
 
 
 def _ntfs(disks, devs, klog) -> List[Problem]:
     out = []
-    names = {}
+    names, own = {}, {}
     for d in disks:
         for p in d.parts:
-            names[p.path] = d.model
+            names[p.path], own[p.path] = d.model, d.path
+    writable = set()                                       # solved since the kernel said so
     for dev, mnt, typ, opts in _mounts():
+        if typ in ("ntfs3", "ntfs", "fuseblk") and "rw" in opts.split(","):
+            writable.add(dev)
         if typ in ("ntfs3", "ntfs", "fuseblk") and "ro" in opts.split(","):
             want_ro = any(m == mnt and "ro" in o.split(",") for _n, _s, m, _t, o in fstab_lines())
             if not want_ro:
                 out.append(Problem(f"ntfs:{dev}", LOOK, "The Windows drive is read-only",
                                    "Windows didn't close it properly (Fast Startup or hibernation). Switch Fast Startup off "
                                    "in Windows - or unlock it here once, if Windows isn't sleeping.",
-                                   names.get(dev, ""), "ntfs", "Solve it", {"dev": dev, "mnt": mnt}))
+                                   names.get(dev, ""), "ntfs", "Solve it", {"dev": dev, "mnt": mnt},
+                                   dev=own.get(dev, "")))
     for m in re.finditer(r"ntfs3\(([^)]+)\): .*(volume is dirty|hibernat)", klog, re.I):
         dev = "/dev/" + m.group(1)
-        if not any(p.id == f"ntfs:{dev}" for p in out):
+        if dev not in writable and not any(p.id == f"ntfs:{dev}" for p in out):
             out.append(Problem(f"ntfs:{dev}", LOOK, "A Windows drive couldn't be opened for writing",
                                "Windows didn't close it properly (Fast Startup or hibernation). Switch Fast Startup off in "
                                "Windows - or unlock it here once, if Windows isn't sleeping.",
-                               names.get(dev, ""), "ntfs", "Solve it", {"dev": dev}))
+                               names.get(dev, ""), "ntfs", "Solve it", {"dev": dev}, dev=own.get(dev, "")))
     return out
 
 
 def _health(disks, data) -> List[Problem]:
     out = []
     for d in disks:
+        n0 = len(out)
         h = d.health or {}
-        if h.get("ok") is False and h.get("note", "").startswith(("The drive says it is failing", "The drive itself")):
+        if h.get("lost"):
+            out.append(Problem(f"lost:{d.path}", LOOK, "The disk service lost sight of this drive",
+                               "Its health can't be read until the service starts again - this can happen during a "
+                               "system update. The drive itself works.", d.model, "diskservice", "Fix it"))
+        if h.get("failing"):
             out.append(Problem(f"failing:{d.path}", FIX, "This drive is failing",
                                "The drive itself says it is wearing out. Copy what matters off it now - Rescue copy "
                                "starts with the readable parts.", d.model, "rescue", "Rescue copy"))
@@ -350,16 +373,19 @@ def _health(disks, data) -> List[Problem]:
             out.append(Problem(f"parks:{d.path}", LOOK, f"{d.model} parks its heads very often",
                                f"{h['parks']:,} times so far - it wears the drive. Settings can make it park less.",
                                d.model, "settings", "Settings"))
+        for p in out[n0:]:
+            p.dev = d.path
     return out
 
 
 def _btrfs_full() -> List[Problem]:
     """Btrfs 'full' with free space shown: nothing unallocated left and the metadata nearly full."""
     out = []
-    seen = set()
+    seen, looked = set(), set()
     for dev, mnt, typ, _o in _mounts():
-        if typ != "btrfs":
+        if typ != "btrfs" or dev in looked:                # each subvolume is a mount of the same drive
             continue
+        looked.add(dev)
         try:
             uuid = subprocess.run(["findmnt", "-no", "UUID", mnt], capture_output=True, text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -371,7 +397,8 @@ def _btrfs_full() -> List[Problem]:
         try:
             rd = lambda p: int(open(os.path.join(base, p)).read().strip())   # noqa: E731
             total_dev = sum(rd(f"devices/{x}/size") * 512 for x in os.listdir(f"{base}/devices"))
-            alloc = sum(rd(f"allocation/{k}/total_bytes") for k in ("data", "metadata", "system"))
+            # disk_total: what it takes on the drives (DUP / RAID1 keep two copies of the same byte)
+            alloc = sum(rd(f"allocation/{k}/disk_total") for k in ("data", "metadata", "system"))
             meta_t, meta_u = rd("allocation/metadata/total_bytes"), rd("allocation/metadata/bytes_used")
         except (OSError, ValueError):
             continue
@@ -402,12 +429,11 @@ def _klog(disks, klog) -> List[Problem]:
     out = []
     if not klog:
         return out
-    by_name = {d.name: d for d in disks}
     for m in set(re.findall(r"(nvme\d+)n?\d*:? .*(?:controller is down|timeout, reset controller|Device not ready; aborting reset)", klog)):
-        d = next((x for x in disks if x.name.startswith(m)), None)
+        d = next((x for x in disks if x.name.startswith("nvme") and holds.nvme_ctrl(x.name) == m), None)
         out.append(Problem(f"apst:{m}", LOOK, "An NVMe drive stopped answering",
                            "Its power saving can make some drives drop out (the computer freezes). Settings can switch "
-                           "it off for it.", d.model if d else m, "settings", "Settings"))
+                           "it off for it.", d.model if d else m, "settings", "Settings", dev=d.path if d else ""))
     ata = set(re.findall(r"(ata\d+)(?:\.\d+)?: (?:failed command|exception Emask|hard resetting link)", klog))
     for a in ata:
         out.append(Problem(f"ata:{a}", LOOK, f"A SATA drive had connection errors ({a})",
@@ -417,13 +443,13 @@ def _klog(disks, klog) -> List[Problem]:
         out.append(Problem("uas", LOOK, "A USB drive keeps resetting",
                            "Some USB drive cases fail in their fast mode. A slower but steady mode fixes it.",
                            "", "uas", "Fix it"))
-    del by_name
     return out
 
 
 def _bitlocker(devs, disks) -> List[Problem]:
     names = {p.path: d.model for d in disks for p in d.parts}
+    own = {p.path: d.path for d in disks for p in d.parts}
     return [Problem(f"bitlocker:{d['path']}", LOOK, "A Windows drive is locked (BitLocker)",
                     "Linux can open it with its recovery key.", names.get(d["path"], ""), "bitlocker", "Open it",
-                    {"dev": d["path"]})
+                    {"dev": d["path"]}, dev=own.get(d["path"], ""))
             for d in devs if (d.get("fstype") or "").lower() == "bitlocker" and not d.get("children")]

@@ -7,9 +7,9 @@ Root work goes through drives_root.py (job action "drives"); the file system che
 
 import json
 import os
-import re
 import shutil
 import subprocess
+import time
 from typing import Callable, Dict, List, Optional
 
 import gi
@@ -383,21 +383,30 @@ def test_status(path: str):
     return st, (100 - left if isinstance(left, int) and 0 <= left <= 100 else None)
 
 
-def test_text(st: str) -> str:
-    """The last test's outcome in words ("" = none / unknown)."""
+def test_kind(st: str) -> str:
+    """UDisks2's word for a self-test -> passed / running / stopped / failed / "" (none, unknown). SATA: aborted,
+    interrupted, fatal, error_*; NVMe: aborted*, ctrl_reset (a restart meanwhile), ns_removed, fatal_error,
+    known_seg_fail, unknown_seg_fail."""
     if st == "success":
-        return "Last test: passed."
+        return "passed"
     if st == "inprogress":
-        return "A test is running now."
-    if st in ("aborted", "interrupted"):
-        return "Last test: stopped before the end."
-    if st.startswith(("fatal", "error")) or st in ("unknown", "electrical", "servo", "read", "handling"):
-        return "Last test: FAILED - copy what matters off this drive."
+        return "running"
+    if st.startswith(("aborted", "interrupted")) or st in ("ctrl_reset", "ns_removed"):
+        return "stopped"
+    if st.startswith(("fatal", "error")) or st.endswith("seg_fail"):
+        return "failed"
     return ""
 
 
+def test_text(st: str) -> str:
+    """The last test's outcome in words ("" = none / unknown)."""
+    return {"passed": "Last test: passed.", "running": "A test is running now.",
+            "stopped": "Last test: stopped before the end.",
+            "failed": "Last test: FAILED - copy what matters off this drive."}.get(test_kind(st), "")
+
+
 def follow_test(path: str, model: str):
-    TESTS.setdefault(path, {"model": model, "pct": None})
+    TESTS.setdefault(path, {"model": model, "pct": None, "since": time.time(), "silent": 0, "asked": 0.0})
     if not _test_timer[0]:
         _test_timer[0] = GLib.timeout_add_seconds(5, _test_tick)
 
@@ -412,10 +421,16 @@ def _test_tick() -> bool:
 
     def work():                                   # SmartUpdate can take seconds: never on the main loop
         found = {}
-        for path in list(TESTS):
-            holds.smart_update(path)
-            found[path] = test_status(path)
-        GLib.idle_add(_test_seen, found)
+        try:
+            for path, t in list(TESTS.items()):
+                # the first minutes (the short test) every 5 s, a long one - hours - every 30 s
+                if time.time() - t["since"] > 300 and time.time() - t["asked"] < 30:
+                    continue
+                t["asked"] = time.time()
+                holds.smart_update(path)
+                found[path] = test_status(path)
+        finally:
+            GLib.idle_add(_test_seen, found)
     import threading
     threading.Thread(target=work, daemon=True).start()
     return True
@@ -427,7 +442,13 @@ def _test_seen(found) -> bool:
         t = TESTS.get(path)
         if t is None:
             continue
-        if st == "inprogress" or (st == "" and pct is None):
+        t["silent"] = 0 if st else t["silent"] + 1
+        if not st and t["silent"] >= 12:                   # a minute without a word: the drive was pulled out
+            TESTS.pop(path, None)
+            for h in list(TEST_HOOKS):
+                h(path, True)
+            continue
+        if st == "inprogress" or not st:
             t["pct"] = pct
             win = OPEN.get("selftest")
             if win is not None and getattr(win, "pick", None) == path and hasattr(win, "on_progress"):
@@ -449,9 +470,10 @@ def _test_seen(found) -> bool:
 
 
 def _test_notify(model: str, st: str):
-    if st == "success":
+    kind = test_kind(st)
+    if kind == "passed":
         body, urgency = tr("{0}: the test passed - the drive found nothing wrong with itself.").format(model), "normal"
-    elif st in ("aborted", "interrupted"):
+    elif kind != "failed":
         body, urgency = tr("{0}: the test was stopped before the end. Start it again on the Health tab.").format(model), \
             "normal"
     else:
@@ -490,25 +512,51 @@ class SelfTest(ToolWindow):
         self.how = k
         self.redraw()
 
-    def _drive_obj(self):
-        return holds._drive_object(_bus(), self.pick)
-
     def _last(self) -> str:
         return test_text(test_status(self.pick)[0]) if self.pick else ""
 
     def _start(self):
+        # on a thread: the system asks for the password meanwhile, the window must not freeze behind it
         from gi.repository import Gio, GLib as G
-        try:
-            obj, ifs = self._drive_obj()
-            iface = "org.freedesktop.UDisks2.Drive.Ata" if "org.freedesktop.UDisks2.Drive.Ata" in ifs else \
-                "org.freedesktop.UDisks2.NVMe.Controller"
-            _bus().call_sync("org.freedesktop.UDisks2", obj, iface, "SmartSelftestStart",
-                             G.Variant("(sa{sv})", (self.how, {})), None,
-                             Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 60000, None)
-        except Exception as e:     # noqa: BLE001
-            self.result(False, tr("The test couldn't start: {0}").format(str(e).split(":")[-1].strip()))
-            return
-        self.obj, self.iface = obj, iface
+        pick, how = self.pick, self.how
+        for b in self.foot.get_children() + self.body.get_children():
+            b.set_sensitive(False)
+
+        def work():
+            err = ""
+            try:
+                obj, ifs = holds._drive_object(_bus(), pick)
+                iface = next((i for i in _SMART_IFACES if i in ifs), "")
+                if obj == "/":
+                    err = tr("The disk service lost sight of this drive - its health can't be read right now.")
+                elif not iface:
+                    err = tr("This drive can't test itself.")
+                else:
+                    _bus().call_sync("org.freedesktop.UDisks2", obj, iface, "SmartSelftestStart",
+                                     G.Variant("(sa{sv})", (how, {})), None,
+                                     Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 180000, None)
+            except Exception as e:     # noqa: BLE001
+                err = tr("The test couldn't start: {0}").format(str(e).split(":")[-1].strip())
+            GLib.idle_add(self._started, pick, err)
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _started(self, pick: str, err: str) -> bool:
+        """The drive took the test (or not); the window may have been closed meanwhile."""
+        open_still = OPEN.get(self.key) is self
+        if err:
+            if open_still:
+                self.result(False, err)
+            return False
+        d = next((x for x in self.page.disks if x.path == pick), None) if self.page is not None else None
+        follow_test(pick, (d.model if d else "") or pick)
+        if open_still:
+            self._running()
+        for h in list(TEST_HOOKS):
+            h(pick, False)
+        return False
+
+    def _running(self):
         self.clear()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         box.set_margin_top(20)
@@ -523,10 +571,6 @@ class SelfTest(ToolWindow):
         self.body.pack_start(box, False, False, 0)
         self.foot.pack_end(_button("Close", "chip", cb=self.close), False, False, 0)
         self.show_all()
-        d = next((x for x in self.page.disks if x.path == self.pick), None) if self.page is not None else None
-        follow_test(self.pick, (d.model if d else "") or self.pick)
-        for h in list(TEST_HOOKS):
-            h(self.pick, False)
 
     def on_progress(self, pct):
         if not hasattr(self, "bar"):
@@ -536,9 +580,9 @@ class SelfTest(ToolWindow):
             self.run_text.set_text(tr("The drive is testing itself… {0}% done").format(pct))
 
     def on_done(self, st: str):
-        if st == "success":
+        if test_kind(st) == "passed":
             self.result(True, "The test passed - the drive found nothing wrong with itself.")
-        elif st in ("aborted", "interrupted"):
+        elif test_kind(st) != "failed":
             self.result(False, "The test was stopped before the end (the drive was busy or went to sleep). Try again.")
         else:
             self.result(False, "The test FAILED. Copy what matters off this drive now, and plan a new one.",
@@ -785,14 +829,8 @@ class Rescue(ToolWindow):
                        sensitive=bool(self.pick and self.folder and not bad))
 
     def _same_drive(self) -> bool:
-        try:
-            src = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "-T", self.folder], capture_output=True, text=True,
-                                 timeout=5).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            return False
-        base = re.sub(r"(p?\d+)$", "", self.pick) if re.search(r"\d$", self.pick) and not self.pick.startswith("/dev/nvme") \
-            else re.sub(r"p\d+$", "", self.pick)
-        return src.startswith(base)
+        d = next((d for d in self.page.disks if self.pick in [d.path] + [p.path for p in d.parts]), None)
+        return d is not None and _folder_disk(self.folder) == d.path
 
     def _pick(self, k):
         self.pick = k
@@ -1040,9 +1078,9 @@ def copy_need(parts: List[dict]) -> int:
     """Least size of a target drive (clone_root._need): where the last part ends; a last Btrfs only its data."""
     if not parts:
         return 2 << 20
-    last = parts[-1]
+    last = max(parts, key=lambda e: e["start"])
     if last["fs"] == "btrfs":
-        return last["start"] + max(int(last["used"] * 1.15) + (2 << 30), 1 << 30) + 16896
+        return last["start"] + min(last["size"], max(int(last["used"] * 1.15) + (2 << 30), 1 << 30)) + 16896
     return max(e["start"] + e["size"] for e in parts) + 16896
 
 
@@ -1073,8 +1111,9 @@ def _folder_disk(folder: str) -> str:
                              timeout=5).stdout.strip().split("[")[0]
         if not src.startswith("/dev/"):
             return ""
-        pk = subprocess.run(["lsblk", "-ndo", "PKNAME", src], capture_output=True, text=True, timeout=5).stdout.strip()
-        return "/dev/" + pk if pk else src
+        # everything below it down to the drive (an unlocked encrypted part, LVM): the last "disk" line
+        up = subprocess.run(["lsblk", "-nrso", "PATH,TYPE", src], capture_output=True, text=True, timeout=5).stdout
+        return next((ln.split()[0] for ln in reversed(up.splitlines()) if ln.endswith(" disk")), src)
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -1142,7 +1181,7 @@ class Clone(_CopyWindow):
         else:
             self.info("dialog-information-symbolic", tr("Only what is used is copied"),
                       tr("Each file system's used blocks; the free space isn't copied."))
-        last = s.parts[-1] if s.parts else None
+        last = max(s.parts, key=lambda p: p.start) if s.parts else None
         if d is not None and last is not None and (last.fstype or "").lower() in ("btrfs", "ext2", "ext3", "ext4"):
             if d.size > s.size:
                 self.note(tr("The last part fills the new drive: {0} more room.").format(holds.human(d.size - s.size)))

@@ -65,6 +65,20 @@ def _mtime(path: str) -> float:
         return 0.0
 
 
+def menu_script_old(proxy: str = PROXY) -> bool:
+    """The menu script in /etc/grub.d is an older PlunderGear's: up to 0.4.0 it left GRUB's own scripts switched
+    off, so grub-btrfs couldn't put new snapshots in the start-up menu."""
+    if not os.path.isfile(proxy):
+        return False
+    try:
+        cut = lambda t: re.sub(r"^STATE = .*$", "", t, count=1, flags=re.M)              # noqa: E731
+        return cut(Path(proxy).read_text(errors="replace")) != cut(
+            (Path(__file__).resolve().parent / "grub_proxy.py").read_text()) \
+            or not os.path.lexists(os.path.join(os.path.dirname(proxy), "99_plundergear_end"))
+    except OSError:
+        return False
+
+
 def windows_added() -> bool:
     """PlunderGear put Windows in the menu (Back to the original takes it out)."""
     return os.path.isfile(WIN_SCRIPT)

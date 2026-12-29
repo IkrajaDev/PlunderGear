@@ -6,9 +6,11 @@
 Installed as /etc/grub.d/09_plundergear_menu with the choices written into STATE below. grub-mkconfig runs it
 before the scripts that make the menu entries (10_linux, 30_os-prober, 41_snapshots-btrfs ...): it runs them
 itself, takes their menu entries apart, leaves out the hidden ones and puts the rest in the chosen order. They are
-made not executable so grub-mkconfig doesn't run them a second time (it checks each one when it gets to it) - a
-GRUB update that makes them executable again is caught here the next time. PlunderGear's "Back to the original"
-removes this file and makes them executable again.
+made not executable so grub-mkconfig doesn't run them a second time (it checks each one when it gets to it), and
+99_plundergear_end (a link to this file, the last one grub-mkconfig runs) makes them executable again: other
+programs start them on their own - grub-btrfsd runs 41_snapshots-btrfs after every new snapshot, and with the bit
+left off the snapshot menu stayed as old as the last grub-mkconfig (user 12-29). PlunderGear's "Back to the
+original" removes both.
 
 A kernel update or grub-btrfs making the menu again keeps the choices: an entry is known by its GRUB id (the
 same for every kernel version), and a new entry shows up next to the one before it. Stdlib only, standalone: it
@@ -21,6 +23,7 @@ import subprocess
 import sys
 
 STATE = {}  # PLUNDERGEAR-STATE
+END = "99_plundergear_end"
 MENU_JSON = "/var/lib/plundergear/grub-menu.json"
 ITEM_MARK = "# PlunderGear item from "
 NAME_MARK = "# PlunderGear original title "            # + json: the entry was renamed (user 12-16)
@@ -232,15 +235,31 @@ def _write_menu(every, hidden_keys):
         pass
 
 
+def executable_again(here: str, names):
+    """The scripts run from here can be started by others again (executable wherever they are readable)."""
+    for name in names:
+        path = os.path.join(here, os.path.basename(name))
+        try:
+            if os.path.isfile(path) and not os.path.islink(path):
+                mode = os.stat(path).st_mode & 0o7777
+                os.chmod(path, mode | ((mode & 0o444) >> 2))
+        except OSError:
+            pass
+
+
 def main() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
     me = os.path.basename(__file__)
+    if me == END:                                          # the last script: grub-mkconfig is past the others
+        executable_again(here, [n for n in STATE.get("proxied") or [] if n < END])
+        return 0
+    ends = os.path.exists(os.path.join(here, END))
     proxied = list(STATE.get("proxied") or [])
     hidden_keys = {h["key"] for h in STATE.get("hidden") or []}
     out, items = [], []
     for name in sorted(os.listdir(here)):
         path = os.path.join(here, name)
-        if name <= me or _garbage(name) or not os.path.isfile(path):
+        if name <= me or name == END or _garbage(name) or not os.path.isfile(path):
             continue
         if name not in proxied and not os.access(path, os.X_OK):
             continue                                       # turned off by the user (or never on)
@@ -254,6 +273,8 @@ def main() -> int:
             proxied.append(name)
         if p.returncode != 0:
             sys.stdout.write(p.stdout)
+            if ends:                                       # grub-mkconfig stops here: the last script never runs
+                executable_again(here, proxied)
             if proxied != list(STATE.get("proxied") or []):
                 _write_self(dict(STATE, proxied=proxied))
             return p.returncode

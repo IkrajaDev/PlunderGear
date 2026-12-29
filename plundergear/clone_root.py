@@ -236,7 +236,9 @@ def scan(disk: str, for_image: bool) -> dict:
             raise R.Fail("{0} is in use ({1}) and isn't Btrfs - it can't be copied while it runs. Unmount it, "
                          "or start the computer from the stick and copy from there.", dev, mounts[0])
         parts.append(e)
-    last = parts[-1] if parts else None
+    # the last part ON THE DRIVE fills the target - the table's own order can be another one (a part made later
+    # in a gap has a higher number but sits before the others)
+    last = max(parts, key=lambda e: e["start"]) if parts else None
     for e in parts:
         e["fill"] = bool(e is last and e["how"] in ("btrfs", "partclone") and e["fs"] in ("btrfs", "ext2", "ext3",
                                                                                            "ext4"))
@@ -285,11 +287,12 @@ def _need(layout: dict) -> int:
     parts = layout["parts"]
     if not parts:
         return 2 << 20
-    last = parts[-1]
+    last = max(parts, key=lambda e: e["start"])
     sec = int(layout.get("sector", 512))
     tail = 33 * 512 if sec == 512 else 5 * sec        # the GPT's backup copy: header + entries
     if last.get("fill") and last["how"] == "btrfs":
-        return last["start"] + max(int(last.get("used", last["size"]) * 1.15) + (2 << 30), 1 << 30) + tail
+        return last["start"] + min(last["size"], max(int(last.get("used", last["size"]) * 1.15) + (2 << 30), 1 << 30)) \
+            + tail
     return max(e["start"] + e["size"] for e in parts) + tail
 
 

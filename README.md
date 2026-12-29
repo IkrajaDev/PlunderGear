@@ -159,9 +159,9 @@
       <sub>Explained&nbsp;in&nbsp;one&nbsp;line</sub>
     </td>
     <td align="center" valign="top" width="25%">
-      <img src="docs/icons/history.svg" width="40" height="40" alt=""><br>
-      <b>History</b><br>
-      <sub>Put&nbsp;one&nbsp;package&nbsp;back</sub>
+      <img src="docs/icons/drives.svg" width="40" height="40" alt=""><br>
+      <b>Drives</b><br>
+      <sub>Health,&nbsp;repair,&nbsp;clone</sub>
     </td>
   </tr>
 </table>
@@ -176,8 +176,8 @@
 - **History**: every update, searchable. Put one package back to its earlier version.
 - **Mirrors**: fastest first, by hand or every week. Or pick them yourself.
 - **Package sources**: turn repositories on or off, or add your own. CachyOS in one click, with builds for your processor.
-- **Snapshots**: one before every update and clean-up (Snapper on Btrfs). Restore in the app or from the boot menu.
-- **Fix it**: keyring errors, broken downloads, file conflicts, no sound, failed services, `.pacnew` files and more.
+- **Snapshots**: one before every update and clean-up (Snapper on Btrfs). Restore in the app, or start one from the boot menu (GRUB, Limine).
+- **Fix it**: new snapshots missing from the boot menu, keyring errors, broken downloads, file conflicts, no sound, failed services, `.pacnew` files and more.
 - **System messages**: the system's errors in plain words, and which ones matter.
 - **Clean-up**: old packages, build files, caches and logs. See the size first, pick what goes.
 
@@ -186,10 +186,11 @@
 - **Programs**: repositories, AUR and Flathub in one search. Queue them up, enter one password.
 - **Gaming**: checks drivers, 32-bit libraries and limits. Installs launchers, MangoHud, Gamescope and more.
 - **Proton**: Proton-GE and Proton-CachyOS, downloaded once for every launcher and shared with [PlunderHub](https://github.com/IkrajaDev/PlunderHub).
-- **Drives**: format, encrypt, mount at start-up. A boot stick in a few clicks.
-- **Drive health**: the SMART numbers in plain words, a 30-day trend and self-tests. A warning when a drive gets worse.
+- **Drives**: what is wrong with them, each problem with its own button. Format, resize, encrypt, mount at start-up. A boot stick in a few clicks.
+- **Drive health**: the SMART numbers in plain words, a 30-day trend and self-tests. A notification when a drive gets worse.
 - **Drive tools**: fix bad sectors, repair a file system, rescue a dying drive, bring back deleted files, erase for good.
-- **Clone and image**: copy a drive to a new one, even the running system (Btrfs). It boots without reinstalling. Or save a drive to an image file and put it back later.
+- **Windows drives**: make a read-only NTFS drive writable again, open a BitLocker drive.
+- **Clone and image**: copy a drive to a new one, even the running system (Btrfs, UEFI computers). It boots without reinstalling. Or save a drive to an image file and put it back later.
 
 #### Make it yours
 
@@ -302,6 +303,7 @@ PlunderGear collects no data. It only connects to:
 - The site of a repository's distro (e.g. cachyos.org): once, for its logo
 - keyserver.ubuntu.com: keys of CachyOS and the repositories you add
 - Servers and repositories you add
+- duckduckgo.com: only when you press **Search the web** at a system message (opens in your browser)
 - api.ipify.org or ifconfig.me: only when you press **Show** at your public IP
 
 Settings: <code>~/.config/plundergear</code>, <code>~/.local/share/plundergear</code>. Downloads, pictures, error log: <code>~/.cache/plundergear</code>.

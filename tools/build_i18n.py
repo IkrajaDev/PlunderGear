@@ -54,6 +54,16 @@ NOT_TEXT_CALLS = {
 }
 # shown, but in a place the scan reads as code (tuples of pairs, combo ids, one lower-case word)
 EXTRA_KEYS = [
+    # inside an if / else the scan doesn't follow (12-29)
+    'Moving it…', 'Moving them…', 'Taking it off…', 'Taking them off…', 'Changing its size…', 'Putting it on the desktop…',
+    'It is on your desktop.', 'Taken off the desktop.', 'Disk pictures (ISO, IMG)',
+    # drives_root.py (root side, 12-29)
+    'Restarting the disk service',
+    'The disk service runs again and looks at every drive anew.',
+    "It couldn't be mounted that way - everything is as it was.",
+    'The copy stopped early: {0}. Start it again with the same folder - it goes on from there.',
+    '{0} is missing (package {1}).',
+    'no problems found',
     # Tweaks: the one-change line (the scan misses it)
     '1 change waiting',
     # drive_tools' tiles (tr inside an f-string, the scan doesn't see it)

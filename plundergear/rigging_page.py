@@ -2955,7 +2955,7 @@ class RiggingPage:
 
     FA_ICONS = {"dblock": "lock-open", "keyring": "key-round", "keyring-reset": "key-round", "badpkg": "package",
                 "update-conflicts": "folder", "finish-update": "refresh-cw", "initramfs": "power", "bootmenu": "power",
-                "clock": "clock", "flatpak": "shapes", "netretry": "wifi", "orphans": "trash-2", "user:sound":
+                "clock": "clock", "flatpak": "shapes", "netretry": "wifi", "own-old": "power", "orphans": "trash-2", "user:sound":
                 "headphones", "user:wallet": "key-round", "user:aur-python": "package"}
 
     def _fa_ask(self, action, title, text, ok) -> bool:

@@ -36,13 +36,21 @@ RULES = [
          "The system tried older file system types first",
          "While opening a drive it checks a few types before the right one. Nothing to do.",
          OK),
-    Rule("disk-io", r"(I/O error|Buffer I/O error|blk_update_request|critical medium error|ata\d+.*(failed command|"
+    # grub-btrfsd's "Error during grub submenu creation (grub-btrfs error)" was taken for a damaged Btrfs (user
+    # 12-29): it only means the snapshots' menu wasn't written
+    Rule("grub-btrfs", r"^grub-btrfs\S*: .*(error|not found|failed)",
+         "The start-up menu's snapshot list wasn't refreshed",
+         "New snapshots aren't in the start-up menu, so they can't be started from there. The drive is fine. First "
+         "aid can mend it when an older PlunderGear caused it.",
+         LOOK, ("fixit", "firstaid"), "First aid"),
+    # only what the kernel itself says about a drive: a program's own "I/O error" is not a failing drive
+    Rule("disk-io", r"^kernel: .*(I/O error|blk_update_request|critical medium error|ata\d+.*(failed command|"
          r"exception Emask)|nvme\S*: .*(timeout|controller is down|I/O \d+ QID))",
          "The drive had trouble reading or writing",
          "A drive answered with an error. Once can be a loose cable or a sleeping USB drive; again and again means "
          "the drive may be failing - save what matters and check its health.",
          FIX, ("drives", "health"), "Drive health"),
-    Rule("fs", r"(BTRFS (error|critical)|EXT4-fs error|XFS .*(corruption|error)|F2FS-fs .*error)",
+    Rule("fs", r"^kernel: .*(BTRFS:? (error|critical)|EXT4-fs error|XFS .*(corruption|error)|F2FS-fs .*error)",
          "The file system found a problem",
          "Something on a drive's file system doesn't add up. Check the drive's health and keep a backup; a "
          "snapshot or a check of the drive may be needed.",
@@ -99,7 +107,7 @@ RULES = [
          "The hardware noticed and corrected it by itself. Harmless; only thousands of them a minute slow things "
          "down.",
          OK),
-    Rule("kernel-bug", r"(BUG: |kernel BUG|Oops|general protection fault|WARNING: CPU: |Call Trace|"
+    Rule("kernel-bug", r"^kernel: .*(BUG: |kernel BUG|Oops|general protection fault|WARNING: CPU: |Call Trace|"
          r"RIP: |invalid opcode: )",
          "The kernel ran into a fault",
          "A part of the kernel hit a bug and carried on (or a program stopped). Once is fine; if it repeats, a "

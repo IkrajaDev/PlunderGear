@@ -157,6 +157,7 @@ class Disk:
     whole_fs: Optional[Part] = None   # a file system right on the drive, no partition table (USB sticks)
     health: Dict = field(default_factory=dict)
     changed: bool = False
+    stick: bool = False           # a USB stick / drive or memory card (a hot-plug SATA / NVMe bay is not one)
 
     @property
     def system(self) -> bool:
@@ -255,9 +256,13 @@ def _spec_matches(spec: str, p: Part, inner: bool = False) -> bool:
     if spec.startswith("PARTUUID="):
         return not inner and bool(p.partuuid) and spec[9:].lower() == p.partuuid.lower()
     if spec.startswith("LABEL="):
-        return spec[6:] == (p.inner_label if inner else p.label) and bool(spec[6:])
+        return spec[6:].strip('"') == (p.inner_label if inner else p.label) and bool(spec[6:])
+    if spec.startswith("PARTLABEL="):
+        return not inner and bool(p.partlabel) and spec[10:].strip('"') == p.partlabel
     if spec.startswith("/dev/"):
-        return spec == (p.mapper if inner else p.path)
+        mine = p.mapper if inner else p.path
+        return bool(mine) and (spec == mine or (spec.startswith("/dev/disk/") and
+                                                os.path.realpath(spec) == os.path.realpath(mine)))
     return False
 
 
@@ -304,6 +309,7 @@ def read_disks() -> List[Disk]:
         disk = Disk(path=d["path"], name=d["name"], model=(d.get("model") or "").strip() or d["name"],
                     size=int(d["size"]), kind=_kind(d), removable=bool(d.get("rm") or d.get("hotplug")),
                     pttype=d.get("pttype") or "", logsec=logsec, serial=(d.get("serial") or "").strip())
+        disk.stick = disk.kind in ("usb", "sd") or bool(d.get("rm"))
         children = [c for c in (d.get("children") or []) if c.get("type") == "part"]
         if not disk.pttype and not children and (d.get("fstype") or _mounts(d)):
             disk.whole_fs = _part(d, 0, int(d["size"]))
@@ -375,6 +381,33 @@ FRESH: Dict[str, Tuple[float, int, int]] = {}
 HEALTH_HOOKS: List = []         # called (on the window's thread) when a drive's counters changed: pages read again
 
 
+def nvme_ctrl(name: str) -> str:
+    """The controller of an NVMe drive ("nvme1n1" -> "nvme1"). The two numbers can differ (several controllers
+    start in any order), so the kernel's own link is asked first."""
+    m = re.fullmatch(r"nvme\d+", os.path.basename(os.path.realpath(f"/sys/block/{name}/device")))
+    return m.group(0) if m else re.sub(r"n\d+$", "", name)
+
+
+def _find_drive(objects: Dict, blk: Dict, path: str, serial: str = "") -> str:
+    """The UDisks2 drive object of a block device. Its own link can be empty ("/") though the drive is there: when
+    the system's device service restarts during an update, UDisks2 loses the link until it is started again (user
+    12-20: "no SMART" on both NVMe drives) - then the drive is found by its serial number."""
+    drive = blk.get("Drive", "/")
+    if drive in objects and drive != "/":
+        return drive
+    if not serial:
+        try:
+            serial = open(f"/sys/block/{os.path.basename(path)}/device/serial").read().strip()
+        except OSError:
+            return "/"
+    if serial:
+        same = [o for o, i in objects.items()
+                if (i.get("org.freedesktop.UDisks2.Drive") or {}).get("Serial", "").strip() == serial]
+        if len(same) == 1:
+            return same[0]
+    return "/"
+
+
 def _drive_object(bus, path: str) -> Tuple[str, Dict]:
     from gi.repository import Gio
     objects = bus.call_sync("org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
@@ -382,7 +415,7 @@ def _drive_object(bus, path: str) -> Tuple[str, Dict]:
     for _p, ifaces in objects.items():
         blk = ifaces.get("org.freedesktop.UDisks2.Block")
         if blk and bytes(blk.get("Device", b"")).rstrip(b"\0").decode(errors="replace") == path:
-            drive = blk.get("Drive", "/")
+            drive = _find_drive(objects, blk, path)
             return drive, objects.get(drive, {})
     return "/", {}
 
@@ -416,6 +449,16 @@ def counters_read(path: str, realloc: int, pending: int):
             GLib.idle_add(hook)
     threading.Thread(target=work, daemon=True).start()
 
+def _sata_own(port: str) -> float:
+    """The fastest SATA speed the drive on that port knows (its identify data, word 76), 0 = not known."""
+    try:
+        words = open(f"/sys/class/ata_device/dev{port}.0/id").read().split()
+        cap = int(words[76], 16)
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    return 0.0 if cap in (0, 0xffff) else 6.0 if cap & 8 else 3.0 if cap & 4 else 1.5 if cap & 2 else 0.0
+
+
 def link_speed(disk: "Disk") -> Dict:
     """How the drive is connected: {"now": "SATA 6 Gb/s", "best": "...", "slow": bool, "why": str} or {}.
     SATA: the link's speed against what the port can do; NVMe: PCIe speed and lanes against the drive's own."""
@@ -433,7 +476,7 @@ def link_speed(disk: "Disk") -> Dict:
             gen = {"2.5": "1.0", "5.0": "2.0", "8.0": "3.0", "16.0": "4.0", "32.0": "5.0", "64.0": "6.0"}
             g = lambda v: gen.get(v.split()[0], v.split()[0])            # noqa: E731
             now, best = f"PCIe {g(cs)} x{cw}", f"PCIe {g(ms)} x{mw}"
-            slow = int(cw or 0) < int(mw or 0)
+            slow = int(cw or 0) < int(mw or 0) or float(cs.split()[0]) < float(ms.split()[0])
             return {"now": now, "best": best, "slow": slow}
         m = re.search(r"/ata(\d+)/", real)
         if not m:
@@ -443,9 +486,11 @@ def link_speed(disk: "Disk") -> Dict:
         cap = open(f"{link}/hw_sata_spd_limit").read().strip() if os.path.exists(f"{link}/hw_sata_spd_limit") else ""
         if not spd[:1].isdigit():
             return {}
-        f = lambda v: f"SATA {v.split()[0].rstrip('0').rstrip('.')} Gb/s"   # noqa: E731
-        slow = bool(cap[:1].isdigit()) and float(spd.split()[0]) < float(cap.split()[0])
-        return {"now": f(spd), "best": f(cap) if cap[:1].isdigit() else "", "slow": slow}
+        f = lambda v: f"SATA {v:g} Gb/s"             # noqa: E731
+        now, port = float(spd.split()[0]), float(cap.split()[0]) if cap[:1].isdigit() else 0.0
+        own = _sata_own(m.group(1))                  # what the drive itself can do: an old one isn't "slowed down"
+        best = own or port
+        return {"now": f(now), "best": f(best) if best else "", "slow": bool(best) and now < best}
     except (OSError, ValueError):
         return {}
 
@@ -468,10 +513,14 @@ def read_health(disks: List[Disk]) -> None:
         blk = ifaces.get("org.freedesktop.UDisks2.Block")
         if blk:
             dev = bytes(blk.get("Device", b"")).rstrip(b"\0").decode(errors="replace")
-            by_dev[dev] = blk.get("Drive", "/")
+            by_dev[dev] = blk
     for disk in disks:
-        drive = by_dev.get(disk.path)
-        if not drive or drive == "/" or drive not in objects:
+        if disk.path not in by_dev:
+            continue
+        drive = _find_drive(objects, by_dev[disk.path], disk.path, disk.serial)
+        if drive == "/":
+            # a real drive the disk service doesn't know (VM drives have no serial): not "no SMART"
+            disk.health = {"ok": None, "lost": bool(disk.serial) and disk.kind in ("nvme", "ssd", "hdd")}
             continue
         ifs = objects[drive]
         h: Dict = {}
@@ -495,7 +544,10 @@ def read_health(disks: List[Disk]) -> None:
             h["read"] = attrs.get("total_data_read")
             h["cycles"] = attrs.get("power_cycles")
             h["unsafe"] = attrs.get("unsafe_shutdowns")
+            h["failing"] = bool(warn)
             h["ok"] = not warn and not h.get("bad") and (h.get("wear") or 0) < 90
+            if not nvme.get("SmartUpdated") and not attrs:       # never read: nothing is known, not "all fine"
+                h = {"ok": None}
             if warn:
                 h["note"] = "The drive itself reports a problem: " + ", ".join(warn) + ". Back up what's on it."
             elif h.get("bad"):
@@ -511,6 +563,7 @@ def read_health(disks: List[Disk]) -> None:
             bad = ata.get("SmartNumBadSectors")
             h["bad"] = bad if isinstance(bad, int) and bad > 0 else None
             failing = ata.get("SmartFailing") or (ata.get("SmartNumAttributesFailing") or 0) > 0
+            h["failing"] = bool(failing)
             try:        # the drive's own counters: written (LBAs), power cycles, moved / waiting sectors
                 rows = bus.call_sync("org.freedesktop.UDisks2", drive, "org.freedesktop.UDisks2.Drive.Ata",
                                      "SmartGetAttributes", GLib.Variant("(a{sv})", ({},)),

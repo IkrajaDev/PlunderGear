@@ -245,6 +245,15 @@ def firstaid(target: str) -> List[Step]:
             ("run", "systemctl --user restart wireplumber.service pipewire.service pipewire-pulse.service", [])]
     if target == "user:wallet":
         return [("note", "KDE's own wallet windows open. PlunderGear changes no file.", [])]
+    if target == "own-old":                       # writes files itself: said here, never run for the preview
+        from plundergear import drives_root, grub
+        out: List[Step] = []
+        if grub.menu_script_old():
+            out += [("run", "/etc/grub.d/09_plundergear_menu, /etc/grub.d/99_plundergear_end", []),
+                    ("run", "grub-mkconfig -o /boot/grub/grub.cfg", [])]
+        if drives_root.hdd_wake_old():
+            out += [("run", "systemctl enable " + os.path.basename(drives_root.HDD_WAKE), [])]
+        return out
     if target == "user:aur-python":
         from plundergear import firstaid as fa
         from plundergear.installer import aur_helper
