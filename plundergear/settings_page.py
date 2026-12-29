@@ -350,7 +350,7 @@ class SettingsPage:
                       _("You have {v}. One password, then PlunderGear restarts.", v=APP_VERSION), row)
         else:
             note = {"none": _("You have the newest version."),
-                    "fail": _("GitHub couldn't be reached - try again later.")}.get(self.upd_checked, "")
+                    "fail": self._github_silent()}.get(self.upd_checked, "")
             row = Gtk.Box(spacing=8)
             # what came with each version, any time (user 12-15: only an update showed it)
             row.pack_start(_button(_("Captain's Log"), self._history, "document-properties-symbolic"), False, False, 0)
@@ -369,6 +369,13 @@ class SettingsPage:
                 d.set_selectable(True)
                 card.pack_start(d, False, False, 0)
 
+    def _github_silent(self) -> str:
+        """Why GitHub gave nothing: this network's requests are used up (it says till when), or no connection."""
+        from plundergear import self_update as su
+        if su.limited:
+            return _("GitHub has had too many requests from your network - try again after {t}.", t=su.limited)
+        return _("GitHub couldn't be reached - try again later.")
+
     def _update_check(self):
         from plundergear import self_update as su
         self.upd_checking = True
@@ -376,12 +383,11 @@ class SettingsPage:
 
         def work():
             info = su.check()
-            ok = info is not None or su._get_json(su.api_base() + "/latest") is not None
-            GLib.idle_add(done, info, ok)
+            GLib.idle_add(done, info, su.reached)
 
         def done(info, ok):
             self.upd_checking = False
-            self.upd_checked = "" if info else ("none" if ok else "fail")
+            self.upd_checked = "" if info else ("none" if ok else "fail")     # an older find still counts: Install stays
             self.win.app_update_shown(info)
             self._redraw()
             return False
@@ -399,7 +405,7 @@ class SettingsPage:
             if not got:
                 from plundergear import dialogs
                 dialogs.ask(self.win, None, _("Captain's Log"),
-                            _("GitHub couldn't be reached - try again later."), ok=_("OK"), cancel="")
+                            self._github_silent(), ok=_("OK"), cancel="")
                 return False
             mine = next((r for r in got if r["version"] == APP_VERSION), got[0])
             self._notes(mine, history=got)

@@ -45,6 +45,7 @@ _MAKEPKG_MILESTONES = (("Retrieving sources", 0.10), ("Extracting sources", 0.25
 PACMAN_ROOT = Path("/usr/lib/plundergear")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "plundergear" / "app-update.json"
 CHECK_EVERY = 6 * 3600
+CHECK_OPENED = 10 * 60                       # the window comes to the front: the last answer may be this old
 
 
 def api_base() -> str:
@@ -62,15 +63,59 @@ def is_newer(remote: str, local: str = APP_VERSION) -> bool:
     return bool(r and l and r > l)
 
 
+limited = ""                                 # "17:03": GitHub refuses this network's requests until then
+limited_end = 0.0                            # the same as time.time()
+
+
+def limited_till(e: BaseException) -> str:
+    """GitHub answers 60 requests an hour from one address (everybody behind the same router together), then refuses:
+    "HH:MM" when it answers again; "" = the request failed for another reason."""
+    if not isinstance(e, urllib.error.HTTPError) or e.code not in (403, 429):
+        return ""
+    h = e.headers or {}
+    try:
+        if h.get("Retry-After"):
+            till = time.time() + float(h["Retry-After"])
+        elif h.get("X-RateLimit-Remaining") == "0" or e.code == 429:
+            till = float(h.get("X-RateLimit-Reset") or time.time() + 3600)
+        else:
+            return ""
+    except ValueError:
+        till = time.time() + 3600
+    global limited_end
+    limited_end = till
+    return time.strftime("%H:%M", time.localtime(till + 59))      # the next whole minute
+
+
+def look_due(now: float, answered: float, tried: float, older_than: float) -> bool:
+    """Time to look again? answered / tried = when the last look got an answer / was started. No answer yet: again
+    after a minute; not while GitHub refuses this network's requests (it would only say no again)."""
+    if now < limited_end or 0 <= now - tried < 60:
+        return False
+    return not 0 <= now - answered <= older_than      # (a clock set back counts as old)
+
+
 def _get_json(url: str, timeout: int = 10) -> Optional[dict]:
+    global limited
+    limited = ""
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                    "User-Agent": "PlunderGear-update-check"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.load(resp)
             return data if isinstance(data, dict) else None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        limited = limited_till(e)
         return None
+
+
+def _asset(data: dict, version: str) -> Tuple[str, str]:
+    """The release's source tarball: its address and the sha256 GitHub lists for it ("" = not there)."""
+    for a in data.get("assets") or []:
+        if a.get("name") == f"plundergear-{version}.tar.gz" and a.get("browser_download_url"):
+            d = str(a.get("digest") or "")
+            return a["browser_download_url"], d[7:].lower() if d.startswith("sha256:") else ""
+    return "", ""
 
 
 # ------------------------------------------------------------------ looking
@@ -89,7 +134,8 @@ def check() -> Optional[dict]:
     if data.get("draft") or data.get("prerelease") or not is_newer(tag):
         CACHE.unlink(missing_ok=True)
         return None
-    info = {"version": tag.lstrip("v"), "tag": tag, "current": APP_VERSION, "notes": str(data.get("body") or ""),
+    asset, sha = _asset(data, tag.lstrip("v"))
+    info = {"asset": asset, "sha256": sha, "version": tag.lstrip("v"), "tag": tag, "current": APP_VERSION, "notes": str(data.get("body") or ""),
             "url": str(data.get("html_url") or ""), "checked": int(time.time()),
             "date": str(data.get("published_at") or "")[:10]}
     CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +151,8 @@ NOTES_CACHE = CACHE.with_name("app-notes.json")
 def all_notes() -> List[dict]:
     """Every release's Captain's Log, newest first: [{version, notes, date, url}] (user 12-15: Settings opens it
     any time). GitHub once, then what it said last time when it can't be reached."""
+    global limited
+    limited = ""
     try:
         req = urllib.request.Request(api_base() + "?per_page=30", headers={
             "Accept": "application/vnd.github+json", "User-Agent": "PlunderGear-update-check"})
@@ -121,7 +169,8 @@ def all_notes() -> List[dict]:
         except OSError:
             pass
         return out
-    except (urllib.error.URLError, OSError, ValueError, TypeError):
+    except (urllib.error.URLError, OSError, ValueError, TypeError) as e:
+        limited = limited_till(e)
         try:
             got = json.loads(NOTES_CACHE.read_text())
             return got if isinstance(got, list) else []
@@ -283,15 +332,20 @@ class Updater:
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    def _source(self) -> Tuple[str, Optional[str]]:
-        """The tarball attached to the release (sha256 from GitHub), else GitHub's archive of the tag."""
+    def _source(self) -> Tuple[str, str]:
+        """The tarball attached to the release and its sha256 from GitHub: as the last look noted them, else asked now.
+        Never without the checksum (up to 0.4.1 a used-up request limit skipped the check without a word)."""
         version = self.tag.lstrip("v")
-        data = _get_json(f"{api_base()}/tags/{self.tag}") or {}
-        for a in data.get("assets") or []:
-            if a.get("name") == f"plundergear-{version}.tar.gz" and a.get("browser_download_url"):
-                d = str(a.get("digest") or "")
-                return a["browser_download_url"], (d[7:].lower() if d.startswith("sha256:") else None)
-        return f"https://github.com/{GITHUB_REPO}/archive/refs/tags/{self.tag}.tar.gz", None
+        info = cached() or {}
+        url, sha = (str(info.get("asset") or ""), str(info.get("sha256") or "")) if info.get("tag") == self.tag else ("", "")
+        if not (url and sha):
+            url, sha = _asset(_get_json(f"{api_base()}/tags/{self.tag}") or {}, version)
+            t = limited
+            if t:
+                raise UpdateError(f"GitHub has had too many requests from your network - try again after {t}.")
+        if not (url and sha):
+            raise UpdateError("GitHub's checksum couldn't be read, so nothing was installed - try again later.")
+        return url, sha
 
     def _download(self, work: Path) -> Path:
         url, sha = self._source()
@@ -315,12 +369,11 @@ class Updater:
             raise
         except Exception as e:                    # noqa: BLE001 - every download failure reads the same
             raise UpdateError("The new version couldn't be downloaded.", str(e))
-        if sha:
-            h = hashlib.sha256(archive.read_bytes()).hexdigest()
-            if h != sha:
-                raise UpdateError("The download doesn't match GitHub's checksum - nothing was installed.",
-                                  f"{h} != {sha}")
-            self._log("Checksum OK (sha256, as GitHub lists it)")
+        h = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if h != sha:
+            raise UpdateError("The download doesn't match GitHub's checksum - nothing was installed.",
+                              f"{h} != {sha}")
+        self._log("Checksum OK (sha256, as GitHub lists it)")
         dest = work / "source"
         dest.mkdir()
         try:

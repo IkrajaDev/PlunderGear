@@ -234,7 +234,24 @@ def install() -> None:
     import urllib.request
     real_urlopen = urllib.request.urlopen
 
+    # tests: api.github.com is answered from this folder (it allows 60 requests an hour from one address - the tests
+    # used up the user's own, 12-29); a question without a saved answer counts as no connection
+    answers = os.environ.get("PLUNDERGEAR_GITHUB_ANSWERS")
+
     def urlopen(req, *a, **kw):
+        asked = req.full_url if hasattr(req, "full_url") else str(req)
+        if answers and asked.startswith("https://api.github.com/"):
+            import io
+            import re
+            import urllib.response
+            from email.message import Message
+            name = re.sub(r"[^A-Za-z0-9.=-]", "_", asked[len("https://api.github.com/"):]) + ".json"
+            try:
+                with open(os.path.join(answers, name), "rb") as f:
+                    return urllib.response.addinfourl(io.BytesIO(f.read()), Message(), asked, 200)
+            except OSError:
+                note(f"BLOCKED GitHub question without a saved answer: {name}")
+                raise urllib.error.URLError("dry run: no saved answer") from None
         r = real_urlopen(req, *a, **kw)
         size = int(r.headers.get("Content-Length") or 0)
         if size > BIG_DOWNLOAD:

@@ -472,12 +472,17 @@ class MainWindow(Gtk.ApplicationWindow):
         self.update_banner = UpdateBanner(self, self.update_holder)
         self.app_update_shown(_su.cached())
         self._looked = {"app": 0.0, "proton": 0.0}       # time.time() of the last answered look
+        self._app_tried = 0.0                            # ... and of the last one started
         self._looking = set()
         if not os.environ.get("PLUNDERGEAR_SELFTEST") and not os.environ.get("PLUNDERGEAR_SHOT"):
             GLib.timeout_add_seconds(1, lambda: (self.app_update_check(), False)[1])
             def later():
                 self.proton_check()                                        # after the start's rush
-                self.connect("map", lambda *_: self.looks_due(30 * 60))     # opened from the tray: a fresh look
+                # a fresh look whenever the window comes to the front - opened from the tray, or raised by a second
+                # start while it was open behind others (user 12-29: "map" alone missed that, and a new version
+                # that came out in the half hour after the last look)
+                self.connect("notify::is-active", lambda *_: self.is_active() and self.looks_due(_su.CHECK_OPENED, 30 * 60))
+                self.connect("map", lambda *_: self.looks_due(_su.CHECK_OPENED, 30 * 60))
                 return False
             GLib.timeout_add_seconds(20, later)
             GLib.timeout_add_seconds(600, lambda: (self.looks_due(_su.CHECK_EVERY), True)[1])
@@ -516,13 +521,14 @@ class MainWindow(Gtk.ApplicationWindow):
             tray.language_changed()
         self.queue_draw()                                # what is drawn by hand
 
-    def looks_due(self, older_than: float):
+    def looks_due(self, older_than: float, proton: float = 0):
         """The looks on GitHub (a new PlunderGear, a new Proton) whose last answer is older than this (seconds)."""
         import time as _time
+        from plundergear import self_update as su
         now = _time.time()
-        if now - self._looked["app"] > older_than:
+        if su.look_due(now, self._looked["app"], self._app_tried, older_than):
             self.app_update_check(tries=1)
-        if now - self._looked["proton"] > older_than:
+        if now - self._looked["proton"] > (proton or older_than):
             self.proton_check()
 
     def app_update_check(self, tries: int = 5):
@@ -532,16 +538,17 @@ class MainWindow(Gtk.ApplicationWindow):
         if not su.checking_on() or "app" in self._looking:
             return
         self._looking.add("app")
+        import time as _time
+        self._app_tried = _time.time()
 
         def work():
-            import time as _time
             try:
                 info = su.check()
             finally:
                 self._looking.discard("app")
             if su.reached:
                 self._looked["app"] = _time.time()
-            again = not su.reached and tries > 1
+            again = not su.reached and tries > 1 and not su.limited      # used up: the 10 minutes' timer asks after it
             GLib.idle_add(lambda: (self.app_update_shown(info), False)[1])
             if again:
                 GLib.timeout_add_seconds(120, lambda: (self.app_update_check(tries - 1), False)[1])

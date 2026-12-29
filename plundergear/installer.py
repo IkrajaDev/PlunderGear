@@ -1272,6 +1272,10 @@ class Installer:
             with urllib.request.urlopen(req, timeout=30) as r:
                 tag = json.load(r)["tag_name"]
         except (OSError, ValueError, KeyError) as e:
+            from plundergear.self_update import limited_till
+            t = limited_till(e)
+            if t:
+                raise JobError(f"GitHub has had too many requests from your network - try again after {t}.")
             raise JobError(f"GitHub did not answer - check the internet connection. ({e})")
         work = Path(tempfile.mkdtemp(prefix="plundergear-gh-"))
         try:
