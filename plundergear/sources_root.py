@@ -182,10 +182,12 @@ def installed_from() -> Dict[str, List[str]]:
 
 def needed(name: str, packages: List[str]) -> str:
     """Why this source can't go now ("" = it can): "multilib" - its 32-bit parts must keep step with the 64-bit
-    ones, the next update would stop; "kernel" - a CachyOS kernel would get no updates."""
+    ones, the next update would stop; "kernel" - its kernel would get no updates."""
     if name == "multilib" and packages:
         return "multilib"
     if name.startswith("cachyos") and any(re.fullmatch(r"linux-cachyos[a-z-]*", p) for p in packages):
+        return "kernel"
+    if name == "miffe" and "linux-mainline" in packages:
         return "kernel"
     return ""
 

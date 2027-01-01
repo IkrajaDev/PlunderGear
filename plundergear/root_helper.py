@@ -68,12 +68,12 @@ ROOT_LAUNCHER = "/usr/lib/plundergear/plundergear-root"
 # none of them can be pointed at anyone or anything else.
 _ACTIONS = ("docker-setup", "libvirt-setup", "enable-multilib", "max-map-count", "load-ntsync", "load-drivetemp", "nofile-limit",
             "lact-setup", "ufw-setup", "clean-pkg-cache", "vacuum-journal", "clean-coredumps", "install-mirrorlist",
-            "snapper-setup", "snapper-restore", "snapper-include", "snapper-exclude", "snapper-tidy", "clean-old-backups", "clean-old-systems", "restart-service",
+            "snapper-setup", "snapper-restore", "snapper-include", "snapper-exclude", "snapper-tidy", "snapper-keep", "clean-old-backups", "clean-old-systems", "restart-service",
             "config-keep", "config-use-new", "config-merge", "stale-services", "restart-stale", "manjaro-mirrors", "holds-apply", "virtualbox-setup", "tweaks-apply", "firstaid-apply", "look-apply", "sources-apply", "sectors-apply", "grub-apply", "drives-apply")
 # the only actions that take one word from the client - from a fixed list, or a snapshot number
 _ACTION_ARGS = {"install-mirrorlist": ("arch", "endeavouros", "cachyos", "chaotic-aur", "rebornos", "arcolinux",
                                        "blackarch", "archlinuxcn", "artix"), "snapper-restore": "restore",
-                "snapper-include": "mount", "snapper-exclude": "mount",
+                "snapper-keep": "keep", "snapper-include": "mount", "snapper-exclude": "mount",
                 "restart-service": "unit", "config-keep": "config", "config-use-new": "config", "config-merge": "config",
                 "holds-apply": "plan", "tweaks-apply": "tweaksplan", "clean-pkg-cache": ("1", "2", "3", "5", "10"),
                 "firstaid-apply": "firstaidplan", "look-apply": "lookplan", "sources-apply": "sourcesplan",
@@ -87,6 +87,8 @@ def _arg_ok(name: str, arg: str) -> bool:
         return arg.isdigit() and 0 < int(arg) < 1_000_000
     if allowed == "restore":                            # "12" or "12,home:40,mnt_data:7" (0 = the system stays)
         return bool(re.fullmatch(r"\d{1,6}(,[a-z][a-z0-9_]{0,30}:\d{1,6}){0,8}", arg))
+    if allowed == "keep":                               # how many snapshots stay
+        return arg.isdigit() and 5 <= int(arg) <= 200
     if allowed == "mount":                              # a Btrfs mount point (checked again against findmnt)
         return bool(re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", arg)) and ".." not in arg
     if allowed == "unit":
@@ -681,6 +683,18 @@ def snapper_tidy() -> int:
     return 0
 
 
+def _snapper_keep(n: str) -> int:
+    """At most n snapshots stay, in every config; the extra ones go right away. Snapper lets only root change a
+    config: asked as the user it said "No permissions" and the number was never changed (VM 01-01)."""
+    rc = 0
+    for name in snapper_configs():
+        rc = _run(["snapper", "--no-dbus", "-c", name, "set-config", f"NUMBER_LIMIT={n}",
+                   f"NUMBER_LIMIT_IMPORTANT={min(10, int(n))}"]) or rc
+        rc = _run(["snapper", "--no-dbus", "-c", name, "cleanup", "number"]) or rc
+    _run(["systemctl", "try-restart", "snapperd.service"])
+    return rc
+
+
 def _snapper_exclude(path: str) -> int:
     """That place leaves the snapshots: its Snapper config and ITS snapshots go (the files themselves stay)."""
     names = [n for n, sub in snapper_configs().items() if sub == path and n != "root"]
@@ -730,6 +744,17 @@ def _snapper_restore(arg: str) -> int:
     return rc
 
 
+def _drop_restored_lock(root: str):
+    """snap-pac takes its snapshots while pacman works: pacman's lock is in them, and after going back every update
+    said "unable to lock database". The lock that came back goes (never one of a pacman working now)."""
+    lock = os.path.join(root, "var/lib/pacman/db.lck")
+    if not os.path.exists(lock) or (root == "/" and
+                                    subprocess.run(["/usr/bin/pgrep", "-x", "pacman"], capture_output=True).returncode == 0):
+        return
+    os.unlink(lock)
+    print("removed the package database lock the snapshot was taken with", flush=True)
+
+
 def _snapper_restore_system(number: str) -> int:
     """Back to snapshot <number>. On the running system: every file it changed since then is put back
     (snapper undochange) - a snapshot of now is taken first. Booted FROM a snapshot (the system would
@@ -739,7 +764,10 @@ def _snapper_restore_system(number: str) -> int:
         print(f"no snapshot #{number}", flush=True)
         return 1
     if not _booted_from_snapshot():               # its "now" snapshot was taken by _snapper_restore
+        noted = _old_systems()
         rc = _run(["snapper", "--no-dbus", "-c", "root", "undochange", f"{number}..0"])
+        _drop_restored_lock("/")
+        _note_old_systems(noted)            # the list went back to the snapshot's too
         return rc or _boot_files_follow()
     sub, dev = _fstab_root_subvol(), _btrfs_device()
     if not sub or not dev:
@@ -766,7 +794,9 @@ def _snapper_restore_system(number: str) -> int:
         if os.path.isdir(inner) and not os.listdir(inner):
             os.rmdir(inner)
         os.rename(os.path.join(top, old, ".snapshots"), inner)
-        _note_old_system(old)
+        _drop_restored_lock(os.path.join(top, sub))
+        # noted in the system that starts next: this one's own /var is the snapshot's, gone at the restart
+        _note_old_systems(_old_systems(os.path.join(top, old)) + [old], os.path.join(top, sub))
         print(f"restored #{number}; the system before it is kept as {old}", flush=True)
         return 0
     finally:
@@ -813,10 +843,24 @@ def _boot_files_follow() -> int:
 _OLD_SYSTEMS = "/var/lib/plundergear/old-systems"
 
 
-def _note_old_system(name: str):
-    os.makedirs(os.path.dirname(_OLD_SYSTEMS), exist_ok=True)
-    with open(_OLD_SYSTEMS, "a") as f:
-        f.write(name + "\n")
+def _old_systems(root: str = "/") -> List[str]:
+    try:
+        with open(os.path.join(root, _OLD_SYSTEMS.lstrip("/"))) as f:
+            return [line.strip() for line in f if line.strip()]
+    except OSError:
+        return []
+
+
+def _note_old_systems(names: List[str], root: str = "/"):
+    """Adds the names to the list of systems put aside that the system in root keeps."""
+    have = _old_systems(root)
+    new = [n for n in dict.fromkeys(names) if n not in have]
+    if not new:
+        return
+    path = os.path.join(root, _OLD_SYSTEMS.lstrip("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write("".join(n + "\n" for n in new))
 
 
 def _clean_old_systems() -> int:
@@ -1047,6 +1091,8 @@ def run_action(name: str, uid: str, arg: str = "") -> int:
         return _snapper_include(arg, user)
     if name == "snapper-exclude":
         return _snapper_exclude(arg)
+    if name == "snapper-keep":
+        return _snapper_keep(arg)
     if name == "snapper-tidy":
         return snapper_tidy()
     if name == "clean-old-backups":

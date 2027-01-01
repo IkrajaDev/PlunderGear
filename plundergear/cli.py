@@ -171,11 +171,11 @@ def cleanup() -> int:
             picked.append(it)
     ids = {it.id for it in picked}
     before = drydock.footprint(ids)
-    for it in picked:
+    for it in filter(None, map(drydock.still_right, picked)):
         step(it.title)
         if it.id == "pkgcache":
-            root_action("clean-pkg-cache")
-        elif it.id == "orphans":
+            root_action("clean-pkg-cache", str(drydock.keep_versions()))
+        elif it.id in ("orphans", "dropped"):
             run(["sudo", "pacman", "-Rns", "--noconfirm"] + it.names)
         elif it.id == "journal":
             root_action("vacuum-journal")
@@ -188,7 +188,8 @@ def cleanup() -> int:
         else:
             if it.id == "backups" and it.root:
                 root_action("clean-old-backups")
-            drydock.remove_paths(it.paths)
+            for p in drydock.remove_paths(it.paths):
+                warn(f"could not be deleted: {p}")
     freed = max(0, before - drydock.footprint(ids))
     ok(f"Done. Freed {B}{drydock.human(freed)}{X} - {drydock.human(drydock.free_space())} free now.")
     return 0

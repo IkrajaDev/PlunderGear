@@ -22,6 +22,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear import reflow
 from plundergear import settings, theme  # noqa: E402
 from plundergear.constants import APP_AUTHOR, APP_VERSION, GITHUB_URL, KOFI_URL, LICENSE_URL  # noqa: E402
@@ -382,7 +383,7 @@ class SettingsPage:
         self._redraw()
 
         def work():
-            info = su.check()
+            info = attempt(None, su.check)
             GLib.idle_add(done, info, su.reached)
 
         def done(info, ok):
@@ -398,7 +399,7 @@ class SettingsPage:
         from plundergear import self_update as su
 
         def work():
-            got = su.all_notes()
+            got = attempt([], su.all_notes)
             GLib.idle_add(done, got)
 
         def done(got):
@@ -683,7 +684,7 @@ class SettingsPage:
         self._redraw()
 
         def run():
-            res = work()
+            res = attempt(lambda e: (str(e), False), work)
             GLib.idle_add(done, res)
 
         def done(res):

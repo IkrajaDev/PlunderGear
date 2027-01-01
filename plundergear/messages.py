@@ -43,6 +43,11 @@ RULES = [
          "New snapshots aren't in the start-up menu, so they can't be started from there. The drive is fine. First "
          "aid can mend it when an older PlunderGear caused it.",
          LOOK, ("fixit", "firstaid"), "First aid"),
+    Rule("no-disk", r"^kernel: .*(I/O error|blk_update_request).*\b(fd\d|sr\d)\b",
+         "An empty disc or floppy drive was asked",
+         "Something looked into a drive with nothing in it - many boards report a floppy drive they don't have. "
+         "Nothing to do.",
+         OK),
     # only what the kernel itself says about a drive: a program's own "I/O error" is not a failing drive
     Rule("disk-io", r"^kernel: .*(I/O error|blk_update_request|critical medium error|ata\d+.*(failed command|"
          r"exception Emask)|nvme\S*: .*(timeout|controller is down|I/O \d+ QID))",

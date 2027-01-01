@@ -5,9 +5,13 @@
 
 import json
 import os
+import threading
 from pathlib import Path
 
 PATH = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "plundergear" / "settings.json"
+
+
+_LOCK = threading.Lock()
 
 
 def load() -> dict:
@@ -23,12 +27,13 @@ def get(key, default=None):
 
 
 def set(key, value):  # noqa: A001 - a tiny module, the name reads well
-    data = load()
-    data[key] = value
-    try:
-        PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2))
-        tmp.replace(PATH)
-    except OSError:
-        pass
+    with _LOCK:                                      # two threads at once: the second lost the first one's choice
+        data = load()
+        data[key] = value
+        try:
+            PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = PATH.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data, indent=2))
+            tmp.replace(PATH)
+        except OSError:
+            pass

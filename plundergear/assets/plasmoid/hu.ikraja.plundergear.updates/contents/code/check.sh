@@ -5,10 +5,17 @@
 export LC_ALL=C
 # user 12-06: what is found here goes to PlunderGear's window too (it shows the same at once)
 d="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/plundergear"
+# PlunderGear's own look (one look for the window and the panel); the rest below only when it can't be started
+f="${XDG_DATA_HOME:-$HOME/.local/share}/plundergear/launch"
+if [ -s "$f" ]; then mapfile -t cmd < "$f"; else cmd=(plundergear); fi
+if out="$(timeout 600 "${cmd[@]}" --tray look 2>/dev/null)"; then
+    [ -n "$out" ] && printf '%s\n' "$out"
+    exit 0
+fi
 look() {
 # Arch: checkupdates works on its own copy of the package lists - the system's are not touched
 if command -v checkupdates >/dev/null; then
-    out="$(checkupdates 2>/dev/null)"; rc=$?
+    out="$(timeout 120 checkupdates 2>/dev/null)"; rc=$?
     if [ $rc -eq 0 ]; then awk '$3=="->"{print "P|"$1"|"$2"|"$4}' <<<"$out"
     elif [ $rc -ne 2 ]; then echo "ERROR|P|could not be checked (no internet?)"; fi
 else
@@ -17,9 +24,10 @@ fi
 # AUR: paru or yay -Qua
 helper="$(command -v paru || command -v yay || true)"
 if [ -n "$helper" ]; then
-    out="$("$helper" -Qua 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')"; rc=$?
-    if [ -n "$out" ]; then awk '$3=="->"{print "A|"$1"|"$2"|"$4}' <<<"$out"
-    elif [ $rc -gt 1 ]; then echo "ERROR|A|could not be checked"; fi
+    out="$(timeout 120 "$helper" -Qua 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+    if grep -q -- '->' <<<"$out" && grep -vq 'failed\|error' <<<"$out"; then
+        awk '$3=="->" && $NF!="[ignored]"{print "A|"$1"|"$2"|"$4}' <<<"$out"
+    elif grep -qi 'failed\|error' <<<"$out"; then echo "ERROR|A|could not be checked"; fi
 fi
 # Flatpak: apps and runtimes, system + user
 if command -v flatpak >/dev/null; then

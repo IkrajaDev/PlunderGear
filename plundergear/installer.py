@@ -26,7 +26,7 @@ from typing import Dict, List, Optional
 
 from gi.repository import GLib
 
-from plundergear.cargo_index import Entry, SourceRef
+from plundergear.cargo_index import Entry, SourceRef, aur_pkgbase
 from plundergear.root_helper import ACTION, RootError, RootSession
 
 FLATHUB_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
@@ -114,6 +114,8 @@ class Job:
         if self.action == "tweaks":
             n = len(self.changes)
             return f"Changing {n} system setting{'s' if n != 1 else ''}"
+        if self.action == "snapper-keep":
+            return "Setting how many snapshots stay"
         if self.action == "snapper-tidy":
             return "Numbering snapshots on from the newest"
         if self.action == "snapper-part":
@@ -164,7 +166,7 @@ class Job:
                         (self.items.get("flatpak") and not shutil.which("flatpak")))
         if self.action in ("back", "let-update"):
             return True
-        if self.action in ("mirrors", "sources", "snapper-setup", "snapper-restore", "snapper-part", "snapper-tidy", "config",
+        if self.action in ("mirrors", "sources", "snapper-setup", "snapper-restore", "snapper-part", "snapper-tidy", "snapper-keep", "config",
                            "holds", "restart-stale", "sectors", "drives"):
             return True
         if self.action == "service":
@@ -197,6 +199,18 @@ def aur_helper() -> str:
 _UPGRADED = re.compile(r"^\(\s*\d+/\d+\)\s+(?:upgrading|installing|reinstalling)\s+(\S+)")
 _FLATPAK_UPDATED = re.compile(r"^(?:Updating|Installing)\s+(?:app|runtime)/([^/\s]+)/")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def flatpak_scopes(app: str) -> List[str]:
+    """Where a Flatpak app is installed: ["--system"], ["--user"] or both."""
+    out = []
+    for scope in ("--system", "--user"):
+        try:
+            if subprocess.run(["flatpak", "info", scope, app], capture_output=True, timeout=30).returncode == 0:
+                out.append(scope)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return out or ["--system"]
 
 
 def updated_name(line: str) -> str:
@@ -387,6 +401,11 @@ def friendly_error(lines: List[str], code: int) -> str:
         if pacman_lock() == "stale":
             return STALE_LOCK_TEXT
         return "Another program is installing or updating right now. Try again when it has finished."
+    if "pgp signature" in text or "unknown trust" in text or "required key missing" in text or \
+            "signature is invalid" in text:
+        return "The packages' signatures could not be checked. Fix it → First aid → \"Signature errors\" refreshes the keys."
+    if "returned error: 404" in text and ("failed to retrieve" in text or "failed retrieving" in text):
+        return "The server doesn't have some of the files yet or any more. Check again, or pick fresher servers on Mirrors."
     if "could not resolve host" in text or "failed retrieving file" in text or "network" in text and "error" in text:
         return "The download did not work - check the internet connection and try again."
     if "are in conflict" in text or "conflicting files" in text or "conflicting dependencies" in text:
@@ -400,6 +419,18 @@ def friendly_error(lines: List[str], code: int) -> str:
     if "not enough free disk space" in text or "no space left" in text:
         return "There is not enough free disk space."
     return f"It did not work (code {code}). The Details show what happened."
+
+
+def stay_awake():
+    """The computer doesn't go to sleep by itself in the middle of an update. Ends when its stdin closes - also when
+    PlunderGear dies. None = no systemd-inhibit."""
+    from plundergear.i18n import tr
+    try:
+        return subprocess.Popen(["systemd-inhibit", "--what=sleep:idle", "--mode=block", "--who=PlunderGear",
+                                 "--why=" + tr("Installing or updating programs"), "cat"], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return None
 
 
 # ------------------------------------------------------------------ the queue
@@ -480,7 +511,10 @@ class Installer:
         return None
 
     def _run(self):
+        awake = None
         try:
+            if not DRYRUN:
+                awake = stay_awake()
             while True:
                 job = self._next()
                 if job is None:
@@ -565,6 +599,10 @@ class Installer:
                         self._firstaid(job)
                     elif job.action in ("back", "let-update"):
                         self._back(job)
+                    elif job.action == "snapper-keep":
+                        self._cmd(job, self._root([ACTION, "snapper-keep", job.target]))
+                        from plundergear import settings
+                        settings.set("snap_keep", int(job.target))
                     elif job.action == "snapper-tidy":
                         self._cmd(job, self._root([ACTION, "snapper-tidy"]))
                     elif job.action == "snapper-part":
@@ -594,6 +632,8 @@ class Installer:
                 self.current = None
                 self._ui(self.listener.job_finished, job)
         finally:
+            if awake is not None:
+                awake.stdin.close()
             if self.session is not None:
                 self.session.close()
                 self.session = None
@@ -782,6 +822,8 @@ class Installer:
         self._snapshot_first(job, "update")
         if "pacman" in job.parts:
             self._cachyos_guard(job)
+            # new keys first, always: the list this was started from can be an hour old
+            job.keyrings = drydock.keyrings_here(job.keyrings)
             # --ask=4 = yes to "X and Y are in conflict. Remove Y?" - only after the user agreed to that list
             ask = ["--ask=4"] if job.replace_ok else []
             start = len(job.log)
@@ -802,7 +844,17 @@ class Installer:
                                    f"{', '.join(new for _old, new in job.conflicts)} replaces it. "
                                    "Nothing was changed.")
                 raise
-        if "aur" in job.parts:
+        # one AUR program that can't be built, or Flathub not answering, doesn't hold up the rest: said at the end
+        trouble = []
+
+        def part(which, run):
+            try:
+                run()
+            except JobError as e:
+                trouble.append((which, str(e)))
+                self._ui(self.listener.job_log, job, f"{which}: {e}")
+
+        def aur():
             helper = aur_helper()
             if helper:
                 self._step(job, "Updating AUR programs (built on your computer)", 0.7)
@@ -815,12 +867,16 @@ class Installer:
                 kept = sorted(firstaid.kept_aur_outdated())
                 if kept:
                     self._aur_put_in(job, kept, [], at=0.75)
+        def flatpak(scope):
+            self._cmd(job, ["flatpak", "update", scope, "-y", "--noninteractive"])
+        if "aur" in job.parts:
+            part("AUR", aur)
         if "flatpak" in job.parts:
             self._step(job, "Updating Flatpak apps", 0.9)
-            self._cmd(job, ["flatpak", "update", "--system", "-y", "--noninteractive"])
-            user_inst = Path.home() / ".local/share/flatpak/app"
-            if user_inst.is_dir() and any(user_inst.iterdir()):
-                self._cmd(job, ["flatpak", "update", "--user", "-y", "--noninteractive"])
+            part("Flatpak", lambda: flatpak("--system"))
+            user_inst = Path.home() / ".local/share/flatpak"        # apps or only runtimes
+            if any(d.is_dir() and any(d.iterdir()) for d in (user_inst / "app", user_inst / "runtime")):
+                part("Flatpak", lambda: flatpak("--user"))
         if "pacman" in job.parts and not DRYRUN:
             # programs still running on the files the update replaced (archlinux-contrib's checkservices' check)
             self._step(job, "Looking for services that still use the old files", 0.95)
@@ -833,47 +889,69 @@ class Installer:
             if res is not None:
                 self._step(job, "Taking a snapshot of the updated system", 0.98)
                 self._ui(self.listener.job_log, job, "snapshot taken" if res[0] else f"no snapshot: {res[1]}")
+        if trouble:
+            which = {w for w, _m in trouble}
+            raise JobError("Some AUR programs and Flatpak apps were not updated, the rest is in. The Details show why."
+                           if len(which) > 1 else
+                           "Some AUR programs were not updated, the rest is in. The Details show why." if "AUR" in which
+                           else "Some Flatpak apps were not updated, the rest is in. The Details show why.")
         self._step(job, "Done", 1.0)
 
     def _clean(self, job: Job):
         from plundergear import drydock
-        self._snapshot_first(job, "clean")
+        job.items = [i for i in map(drydock.still_right, job.items) if i is not None]
+        if drydock.clean_needs_snapshot(job.items):
+            self._snapshot_first(job, "clean")
+        trouble = []
         ids = {i.id for i in job.items}
         before = drydock.footprint(ids)
         n = len(job.items)
         for i, item in enumerate(job.items):
             self._step(job, item.title, 0.05 + 0.9 * i / max(n, 1))
-            if item.id == "pkgcache":
-                self._cmd(job, self._root([ACTION, "clean-pkg-cache", str(drydock.keep_versions())]))
-            elif item.id == "orphans" and item.names:
-                self._cmd(job, self._root(["pacman", "-Rns", "--noconfirm"] + item.names))
-            elif item.id == "dropped" and item.names:
-                self._cmd(job, self._root(["pacman", "-Rns", "--noconfirm"] + item.names))
-            elif item.id == "journal":
-                self._cmd(job, self._root([ACTION, "vacuum-journal"]))
-            elif item.id == "coredump":
-                self._cmd(job, self._root([ACTION, "clean-coredumps"]))
-            elif item.id == "old-systems":
-                self._cmd(job, self._root([ACTION, "clean-old-systems"]))
-            elif item.id == "backups" and item.root:
-                self._cmd(job, self._root([ACTION, "clean-old-backups"]))
-                if item.paths and not DRYRUN:
-                    drydock.remove_paths(item.paths)
-            elif item.id == "flatpak-unused":
-                self._cmd(job, ["flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"], check=False)
-                self._cmd(job, ["flatpak", "uninstall", "--user", "--unused", "-y", "--noninteractive"], check=False)
-            elif item.paths:
-                shown = f"$ delete {len(item.paths)} folder(s): {item.title}" + ("   (dry run)" if DRYRUN else "")
-                job.log.append(shown)
-                self._ui(self.listener.job_log, job, shown)
-                if self.cancel_requested:
-                    raise Cancelled()
-                if not DRYRUN:
-                    drydock.remove_paths(item.paths)
+            try:
+                trouble += self._clean_one(job, item)
+            except JobError as e:                        # one that doesn't work doesn't hold up the others
+                trouble.append(str(e))
+        for x in trouble:
+            self._ui(self.listener.job_log, job, f"not cleaned: {x}")
         self._step(job, "Measuring what was freed", 0.97)
         freed = max(0, before - drydock.footprint(ids))
+        if trouble:
+            raise JobError(f"Freed {drydock.human(freed)}, but some of it could not be cleaned. The Details show why.")
         job.message = f"Freed {drydock.human(freed)} · {drydock.human(drydock.free_space())} free now"
         self._step(job, "Done", 1.0)
+
+    def _clean_one(self, job: Job, item) -> list:
+        """One card of Clean-up; gives back the paths that could not be deleted."""
+        from plundergear import drydock
+        if item.id == "pkgcache":
+            self._cmd(job, self._root([ACTION, "clean-pkg-cache", str(drydock.keep_versions())]))
+        elif item.id == "orphans" and item.names:
+            self._cmd(job, self._root(["pacman", "-Rns", "--noconfirm"] + item.names))
+        elif item.id == "dropped" and item.names:
+            self._cmd(job, self._root(["pacman", "-Rns", "--noconfirm"] + item.names))
+        elif item.id == "journal":
+            self._cmd(job, self._root([ACTION, "vacuum-journal"]))
+        elif item.id == "coredump":
+            self._cmd(job, self._root([ACTION, "clean-coredumps"]))
+        elif item.id == "old-systems":
+            self._cmd(job, self._root([ACTION, "clean-old-systems"]))
+        elif item.id == "backups" and item.root:
+            self._cmd(job, self._root([ACTION, "clean-old-backups"]))
+            if item.paths and not DRYRUN:
+                return drydock.remove_paths(item.paths)
+        elif item.id == "flatpak-unused":
+            self._cmd(job, ["flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"], check=False)
+            self._cmd(job, ["flatpak", "uninstall", "--user", "--unused", "-y", "--noninteractive"], check=False)
+        elif item.paths:
+            shown = f"$ delete {len(item.paths)} folder(s): {item.title}" + ("   (dry run)" if DRYRUN else "")
+            job.log.append(shown)
+            self._ui(self.listener.job_log, job, shown)
+            if self.cancel_requested:
+                raise Cancelled()
+            if not DRYRUN:
+                return drydock.remove_paths(item.paths)
+        return []
 
     def _mirrors(self, job: Job):
         """rate-mirrors measures every mirror from here (as the user - it refuses root), the root side
@@ -1086,8 +1164,12 @@ class Installer:
                              check=False)
             if "fish" in job.changes and not DRYRUN:
                 self._shell_changed()
+            if not DRYRUN:
+                tweaks.changed_by_user(job.changes)          # looked after from now on (tweaks.drifted)
             if code != 0 and not DRYRUN:
                 raise JobError("Some settings didn't change - the Log shows which.")
+        elif not DRYRUN:
+            tweaks.changed_by_user(job.changes)
         self._step(job, "Done", 1.0)
 
     def _shell_changed(self):
@@ -1421,7 +1503,8 @@ class Installer:
         work = Path(tempfile.mkdtemp(prefix="plundergear-aur-"))
         try:
             self._step(job, "Getting the source", 0.2)
-            url = AUR_SNAPSHOT.format(name=name)
+            base = aur_pkgbase(name)
+            url = AUR_SNAPSHOT.format(name=base)
             job.log.append(f"GET {url}")
             req = urllib.request.Request(url, headers={"User-Agent": "PlunderGear"})
             try:
@@ -1434,7 +1517,7 @@ class Installer:
             # makepkg reads PACMAN_AUTH only from its config
             conf = work / "makepkg.conf"
             conf.write_text(f"source /etc/makepkg.conf\nPACMAN_AUTH=({self._sudo})\n")
-            self._cmd(job, ["makepkg", "-si", "--noconfirm", "--needed", "--config", str(conf)], cwd=str(work / name))
+            self._cmd(job, ["makepkg", "-si", "--noconfirm", "--needed", "--config", str(conf)], cwd=str(work / base))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -1454,7 +1537,8 @@ class Installer:
             (work / "out").mkdir()
             for i, name in enumerate(names):
                 self._step(job, f"Building {name} from the AUR", at + 0.5 * i / max(len(names), 1))
-                url = AUR_SNAPSHOT.format(name=name)
+                base = aur_pkgbase(name)
+                url = AUR_SNAPSHOT.format(name=base)
                 job.log.append(f"GET {url}")
                 req = urllib.request.Request(url, headers={"User-Agent": "PlunderGear"})
                 try:
@@ -1465,7 +1549,7 @@ class Installer:
                 with tarfile.open(work / f"{name}.tar.gz") as tar:
                     tar.extractall(work, filter="data")
                 self._cmd(job, ["makepkg", "-s", "-f", "--noconfirm", "--needed", "--config", str(conf)],
-                          cwd=str(work / name))
+                          cwd=str(work / base))
             files = sorted(str(f) for f in (work / "out").iterdir() if ".pkg.tar." in f.name
                            and not f.name.endswith(".sig") and "-debug-" not in f.name)
             if not files:
@@ -1483,10 +1567,12 @@ class Installer:
         self._step(job, "Getting ready", 0.05)
         deps = getattr(job, "with_deps", False)
         if s.kind == "flatpak":
-            self._cmd(job, ["flatpak", "uninstall", "--system", "-y", "--noninteractive", s.name])
-            if deps:
-                self._cmd(job, ["flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"],
-                          check=False)
+            # for everybody, or only for this user (flatpak install --user): from where it is
+            for scope in flatpak_scopes(s.name):
+                self._cmd(job, ["flatpak", "uninstall", scope, "-y", "--noninteractive", s.name])
+                if deps:
+                    self._cmd(job, ["flatpak", "uninstall", scope, "--unused", "-y", "--noninteractive"],
+                              check=False)
         else:
             # only the program by default (what it brought along stays - Clean-up shows it later);
             # with_deps: -s takes what only it needed too. Config files it changed stay as .pacsave

@@ -537,6 +537,11 @@ button.src-option:checked {{ border-color: {accent}; background-color: rgba({acc
 .temp-warm {{ color: {warn}; }}
 .temp-hot {{ color: {danger}; }}
 .warn-text {{ color: {warn}; }}
+button.fold-head {{ background-image: none; background-color: transparent; border: none; box-shadow: none; padding: 6px 8px;
+  border-radius: 8px; }}
+button.fold-head:hover {{ background-color: rgba({accent_rgb}, 0.10); }}
+.warn-box {{ background-color: rgba(240, 180, 41, 0.12); border: 1px solid rgba(240, 180, 41, 0.55); border-radius: 12px;
+  padding: 12px 16px; }}
 .ok-text {{ color: {accent}; }}
 /* System > GRUB: rows moved by dragging (user 12-16) - the drop line is a shadow, so nothing re-lays out */
 .grub-row {{ background-color: rgba({accent_rgb}, 0.04); border-radius: 10px; padding: 6px 10px; }}
@@ -568,13 +573,6 @@ button.card-action-icon {{ padding: 2px 6px; min-width: 0; }}
 .hist-chip {{ color: {accent}; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
              background-color: rgba({accent_rgb}, 0.12); }}
 .mark-no {{ color: {danger}; }}
-button.top-pill {{ background-image: none; background-color: {bg_alt}; color: {fg};
-                  border: 1px solid rgba({accent_rgb}, 0.35); border-radius: 999px; padding: 9px 20px 9px 15px;
-                  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
-                  transition: border-color 140ms ease-out, background-color 140ms ease-out; }}
-button.top-pill label {{ font-weight: 700; }}
-button.top-pill image {{ color: {accent}; }}
-button.top-pill:hover {{ border-color: {accent}; background-color: {bg_raised}; }}
 button.big-action {{ padding: 10px 26px; font-size: 15px; font-weight: 800; border-radius: 12px; }}
 list.iso-list {{ background-color: transparent; }}
 list.iso-list row {{ background-color: {bg_alt}; border: 2px solid rgba({accent_rgb}, 0.10); border-radius: 14px;

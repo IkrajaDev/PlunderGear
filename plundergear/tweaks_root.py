@@ -198,6 +198,57 @@ def outdated() -> list:
     return out
 
 
+def _running(unit: str) -> bool:
+    try:
+        return subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", unit], capture_output=True).returncode == 0
+    except OSError:
+        return True                       # can't tell: never a false alarm
+
+
+_SERVICE = {"ananicy": "ananicy-cpp.service", "oomd": "systemd-oomd.service", "fstrim": "fstrim.timer",
+            "paccache": "paccache.timer"}
+
+
+def drift(tid: str) -> str:
+    """A tweak that should be on (user 01-01: "did an update change it?") - what is wrong with it now: "off", "file"
+    (its settings file is gone or different), "value" (the running system has another value), "stopped" (its
+    service); "" = as it was set. Only looks."""
+    if not is_on(tid):
+        return "off"
+    for p, text in OWN_FILES.get(tid, {}).items():
+        if tid == "oomd" and p == OOMD_FILES[1] and proc_hidden():
+            continue
+        if _read(p) != text:
+            return "file"
+    if tid == "reflector" and _weekly_outdated():
+        return "file"
+    live = {}
+    if tid == "dirty":
+        live = {DIRTY_VALUES[2]: "10", DIRTY_VALUES[3]: "3"}
+    if tid == "zram":
+        if not _ours(ZRAM_CONF):
+            return ""                     # somebody else's zram: theirs to set
+        if not _read(ZRAM_SYSCTL) or not _read(ZSWAP_OFF):
+            return "file"
+        if not zram_active():
+            return "stopped"
+        live = {ZRAM_VALUES[0]: "180", ZRAM_VALUES[1]: "0"}
+    if any(os.path.exists(p) and _value(p) != v for p, v in live.items()):
+        return "value"
+    if tid == "iosched":
+        for f in _drives():
+            have = _read(f).replace("[", "").replace("]", "").split()
+            spins = _read(f.replace("scheduler", "rotational")).strip() == "1"
+            want = "none" if "/nvme" in f else "bfq" if spins else "mq-deadline"
+            if spins and "/sd" not in f:
+                continue                  # the rule has no line for it
+            if want in have and _value(f) != want:
+                return "value"
+    if tid in _SERVICE and not _running(_SERVICE[tid]):
+        return "stopped"
+    return ""
+
+
 PACMAN_WANT = {"ParallelDownloads": "10", "Color": None, "ILoveCandy": None, "VerbosePkgLists": None}
 
 

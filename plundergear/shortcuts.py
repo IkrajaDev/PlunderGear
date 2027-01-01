@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 META, CTRL, ALT, SHIFT = 0x10000000, 0x04000000, 0x08000000, 0x02000000
+from plundergear.attempt import attempt
 MODS = [(META, "Super"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")]
 NAMED = {0x01000092: "Search", 0x20: "Space", 0x01000004: "Enter", 0x01000005: "Enter", 0x01000010: "Home", 0x01000011: "End",
          0x01000000: "Esc", 0x01000001: "Tab", 0x01000003: "Backspace", 0x01000007: "Del",
@@ -152,7 +153,7 @@ def probe(done) -> None:
     _AVAIL["asking"] = True
 
     def work():
-        ok = available()
+        ok = attempt(False, available)
         _AVAIL["asking"] = False
         GLib.idle_add(lambda: done(ok) and False)
     threading.Thread(target=work, daemon=True).start()
@@ -461,6 +462,10 @@ def switch_on(sc: Shortcut, combo: Optional[int] = None, steal: bool = False) ->
     combo = combo or sc.combo
     if sc.missing_app:
         return sc.missing_app + "."
+    others = taken_by(combo, sc.action)
+    # asked first: nothing is written before the user says whether the key may move over (missing parts go before it)
+    if others and not steal and not (sc.key == "ocr" and missing(sc.needs)):
+        return "taken:" + "; ".join(n for _a, n in others)
     if sc.key in ("closegame", "gamemode", "openpg", "openhub"):
         prepare_launcher(sc, combo)
     if sc.key == "ocr":
@@ -469,9 +474,7 @@ def switch_on(sc: Shortcut, combo: Optional[int] = None, steal: bool = False) ->
             return err
         if sc.legacy:
             set_keys(sc.legacy, [])
-    others = taken_by(combo, sc.action)
-    if others and not steal:
-        return "taken:" + "; ".join(n for _a, n in others)
+    before = _taken().get(sc.key)                # a key taken over earlier: free again once this one holds another
     for act, _n in others:                       # the user said yes: the key moves over to this one
         set_keys(act, [k for k in get_keys(act) if k != combo])
     if others:                                   # remembered: switching ours off gives it back
@@ -485,12 +488,18 @@ def switch_on(sc: Shortcut, combo: Optional[int] = None, steal: bool = False) ->
     import time
     for _ in range(12):
         if not set_keys(sc.action, [combo] + keys):
+            _give_back(sc)
             return "KDE's shortcut service didn't answer."
         if combo in get_keys(sc.action):
             break
         time.sleep(0.5)
     else:
+        _give_back(sc)                           # the other action keeps what it had
         return "KDE didn't take the new keys - try once more in a moment."
+    if before and before.get("combo") != combo:
+        _return_key(before, sc)
+        if not others:
+            _taken_write({k: v for k, v in _taken().items() if k != sc.key})
     if sc.key == "search":                       # KRunner in the middle of the screen, not on top
         subprocess.run(["kwriteconfig6", "--file", "krunnerrc", "--group", "General", "--key", "FreeFloating",
                         "true"], capture_output=True)
@@ -542,6 +551,10 @@ def _give_back(sc: Shortcut):
     if not rec:
         return
     _taken_write(taken)
+    _return_key(rec, sc)
+
+
+def _return_key(rec: dict, sc: Shortcut):
     combo = rec.get("combo")
     if not combo or taken_by(combo, sc.action):
         return

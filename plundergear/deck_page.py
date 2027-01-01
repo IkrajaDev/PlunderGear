@@ -18,6 +18,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear.reflow import Cols, Flex, wrap, wrap_add
 from plundergear import deck_layout, icons, monitor, sysinfo, theme  # noqa: E402
 from plundergear.i18n import Raw, made, tr  # noqa: E402
@@ -609,7 +610,7 @@ class DeckPage:
         self._stale = False                      # what this read sees is new enough
 
         def work():
-            info = sysinfo.detect()
+            info = attempt(sysinfo.SystemInfo(), sysinfo.detect)
             try:
                 from plundergear import gaming
                 cs = gaming.run_checks()
@@ -636,7 +637,7 @@ class DeckPage:
         self._remarking = True
 
         def work():
-            marks = self._read_marks()
+            marks = attempt(getattr(self, "marks", None), self._read_marks)
             GLib.idle_add(done, marks)
 
         def done(marks):

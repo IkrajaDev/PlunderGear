@@ -87,10 +87,10 @@ def boot() -> Optional[Boot]:
                                timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    m = re.search(r"=\s*(?:(\d+)min\s*)?([\d.]+)s", out)
+    m = re.search(r"=\s*(?:(\d+)min\s*)?([\d.]+)(ms|s)\b", out)
     if not m:
         return None
-    b = Boot((int(m.group(1)) * 60 if m.group(1) else 0) + float(m.group(2)))
+    b = Boot((int(m.group(1)) * 60 if m.group(1) else 0) + _secs(m.group(2), m.group(3)))
     for line in out.splitlines()[:1]:
         for num_min, num, unit, what in re.findall(r"(?:(\d+)min\s*)?([\d.]+)(ms|s)\s+\((\w+)\)", line):
             b.parts.append((what, (int(num_min) * 60 if num_min else 0) + _secs(num, unit)))
@@ -114,7 +114,9 @@ def proton() -> ProtonState:
             if got is None:
                 continue
             known = P.cached_releases(fam)
-            st.have.append((f.latest_name.replace(" Latest", ""), got.tag, known[0].tag if known else got.tag))
+            # a list remembered from before the last update must not offer the older one as new
+            newer = known and P._tag_key(known[0].tag) > P._tag_key(got.tag)
+            st.have.append((f.latest_name.replace(" Latest", ""), got.tag, known[0].tag if newer else got.tag))
     except Exception:
         pass
     return st

@@ -410,7 +410,7 @@ def desktop_items() -> List[Item]:
     for iid, title, note, rels, icon in DESKTOP:
         have = [r for r in rels if _exists(r)]
         if iid == "wallpaper":
-            have += [w for w in wallpapers() if w.startswith("/") is False]
+            have += [w for w in wallpapers() if not w.startswith("/") and not w.startswith(".local/share/wallpapers/")]
         size = sum(_size(HOME / r) for r in have) + (sum(_ext_size(w) for w in wallpapers()) if iid == "wallpaper"
                                                     else 0)
         out.append(Item("desktop-" + iid, title, note, "desktop", have, size, True, icon=icon))

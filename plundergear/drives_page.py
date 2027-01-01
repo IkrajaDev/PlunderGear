@@ -12,10 +12,12 @@ import threading
 import time
 from typing import Dict, List
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 from plundergear import drive_checks, drive_tools, holds, settings, theme  # noqa: E402
 from plundergear.i18n import tr  # noqa: E402
@@ -101,48 +103,147 @@ def verdict(d, problems) -> tuple:
     return "ok", "HEALTHY", "Every counter is fine."
 
 
-class Trend(Gtk.DrawingArea):
-    """30 days of one counter: a line, the last value a dot (drawn once - nothing moves)."""
+# what the Health chart can show: (key in the history, name, unit)
+TRENDS = (("temp", "Temperature", "\u00a0°C"), ("wear", "Worn", "%"), ("realloc", "Moved sectors", ""),
+          ("pending", "Waiting sectors", ""), ("bad", "Errors", ""), ("crc", "Transfer errors", ""),
+          ("parks", "Head parks", ""))
 
-    def __init__(self, values: List[float], lvl: str):
+
+def chart_scale(lo: float, hi: float) -> List[float]:
+    """3-5 round lines around the values: 26..33 -> 26, 28, 30, 32, 34. Counters are whole numbers: never a half."""
+    import math
+    if hi - lo < 2:                                  # a flat line in the middle of a small range
+        lo, hi = max(0, lo - 1), hi + 1
+    raw = (hi - lo) / 4
+    p = 10 ** math.floor(math.log10(raw))
+    step = max(1, next(m * p for m in (1, 2, 5, 10) if m * p >= raw))
+    first = math.floor(lo / step)
+    return [i * step for i in range(first, math.ceil(hi / step) + 1)]
+
+
+def _day(iso: str) -> float:
+    return time.mktime(time.strptime(iso, "%Y-%m-%d"))
+
+
+class Trend(Gtk.DrawingArea):
+    """One counter day by day (user 01-01: with its unit, and it answers the pointer): the scale on the left, the days
+    below, a dot for every day written down. Under the pointer: that day, its value, the change since the row before.
+    Days without a row keep their room. Only the pointer repaints it - nothing moves by itself."""
+    PAD_T, PAD_B, PAD_R = 12, 26, 14
+
+    def __init__(self, rows, unit: str, lvl: str):
         super().__init__()
-        self.values, self.lvl = values, lvl
-        self.set_size_request(-1, 90)
+        self.rows = [(d, _day(d), v) for d, v in rows]
+        self.unit, self.lvl, self.hot = unit, lvl, None
+        self.scale = chart_scale(min(r[2] for r in self.rows), max(r[2] for r in self.rows))
+        self.pts: List[tuple] = []
+        self.set_size_request(-1, 190)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
         self.connect("draw", self._draw)
+        self.connect("motion-notify-event", lambda _w, e: self._point(e.x))
+        self.connect("leave-notify-event", lambda *_: self._point(None))
+
+    def say(self, v: float) -> str:
+        return f"{v:,.0f}{self.unit}"
+
+    def _point(self, x):
+        hot = None if x is None or not self.pts else min(range(len(self.pts)), key=lambda i: abs(self.pts[i][0] - x))
+        if hot != self.hot:
+            self.hot = hot
+            self.queue_draw()
+        return False
+
+    def _text(self, text, px, bold=False):
+        lay = self.create_pango_layout(text)
+        fd = self.get_style_context().get_font(self.get_style_context().get_state()).copy()
+        fd.set_absolute_size(px * Pango.SCALE)
+        fd.set_weight(Pango.Weight.BOLD if bold else Pango.Weight.NORMAL)
+        lay.set_font_description(fd)
+        return lay, *lay.get_pixel_size()
 
     def _draw(self, _w, cr):
         import math
         w, h = self.get_allocated_width(), self.get_allocated_height()
-        v = self.values
-        if len(v) < 2:
-            return
-        lo, hi = min(v), max(v)
-        if hi - lo < 1e-9:
-            lo, hi = lo - 1, hi + 1
         col = {"warn": (0.94, 0.71, 0.16), "bad": (0.9, 0.33, 0.29)}.get(self.lvl, (0.13, 0.83, 0.67))
-        pts = [(6 + i * (w - 12) / (len(v) - 1), h - 10 - (x - lo) / (hi - lo) * (h - 24)) for i, x in enumerate(v)]
-        cr.set_source_rgba(1, 1, 1, 0.06)
+        soft = (0.62, 0.72, 0.69)
+        names = [self._text(self.say(v), 12) for v in self.scale]
+        left = max(n[1] for n in names) + 12
+        top, bottom, right = self.PAD_T, h - self.PAD_B, w - self.PAD_R
+        lo, hi = self.scale[0], self.scale[-1]
+        t0, t1 = self.rows[0][1], self.rows[-1][1]
+
+        def px(t):
+            return left + 6 + (t - t0) / max(1, t1 - t0) * (right - left - 6)
+
+        def py(v):
+            return bottom - (v - lo) / (hi - lo) * (bottom - top)
         cr.set_line_width(1)
-        for y in (h - 10, (h - 10 + 14) / 2, 14):
-            cr.move_to(0, y)
+        for v, (lay, tw, th) in zip(self.scale, names):
+            y = round(py(v)) + 0.5
+            cr.set_source_rgba(1, 1, 1, 0.08)
+            cr.move_to(left, y)
             cr.line_to(w, y)
-        cr.stroke()
+            cr.stroke()
+            cr.set_source_rgb(*soft)
+            cr.move_to(left - 10 - tw, y - th / 2)
+            PangoCairo.show_layout(cr, lay)
+        # the days: the first, the last, and as many between as fit
+        n = max(1, min(4, int((right - left) / 90), round((t1 - t0) / 86400)))
+        for i in range(n + 1):
+            t = t0 + (t1 - t0) * i / n
+            lay, tw, th = self._text(time.strftime("%m-%d", time.localtime(t + 43200)), 12)     # noon: clock changes
+            cr.move_to(min(max(left, px(t) - tw / 2), w - tw), h - th - 1)
+            cr.set_source_rgb(*soft)
+            PangoCairo.show_layout(cr, lay)
+        self.pts = pts = [(px(t), py(v)) for _d, t, v in self.rows]
         cr.move_to(*pts[0])
         for p in pts[1:]:
             cr.line_to(*p)
-        cr.line_to(pts[-1][0], h - 10)
-        cr.line_to(pts[0][0], h - 10)
+        line = cr.copy_path()
+        cr.line_to(pts[-1][0], bottom)
+        cr.line_to(pts[0][0], bottom)
         cr.close_path()
         cr.set_source_rgba(*col, 0.14)
         cr.fill()
-        cr.move_to(*pts[0])
-        for p in pts[1:]:
-            cr.line_to(*p)
-        cr.set_source_rgba(*col, 1)
+        cr.append_path(line)
+        cr.set_source_rgb(*col)
         cr.set_line_width(2.2)
+        cr.set_line_join(cairo.LineJoin.ROUND)
         cr.stroke()
-        cr.arc(*pts[-1], 4.5, 0, 2 * math.pi)
-        cr.fill()
+        for i, p in enumerate(pts):
+            cr.arc(*p, 4.5 if i in (self.hot, len(pts) - 1) else 2.6, 0, 2 * math.pi)
+            cr.fill()
+        if self.hot is None or self.hot >= len(pts):
+            return
+        x, y = pts[self.hot]
+        cr.set_source_rgba(1, 1, 1, 0.25)
+        cr.set_line_width(1)
+        cr.move_to(round(x) + 0.5, top)
+        cr.line_to(round(x) + 0.5, bottom)
+        cr.stroke()
+        day, _t, v = self.rows[self.hot]
+        big = self._text(self.say(v), 15, True)
+        diff = v - self.rows[self.hot - 1][2] if self.hot else 0
+        small = self._text(day + (f"   {diff:+,.0f}{self.unit}" if diff else ""), 12)
+        bw, bh = max(big[1], small[1]) + 24, big[2] + small[2] + 16
+        bx = x + 14 if x + 14 + bw <= w else x - 14 - bw
+        by = min(max(0, y - bh / 2), bottom - bh)
+        r = 9
+        cr.new_sub_path()
+        for cx, cy, a0 in ((bx + bw - r, by + r, -0.5), (bx + bw - r, by + bh - r, 0), (bx + r, by + bh - r, 0.5),
+                           (bx + r, by + r, 1)):
+            cr.arc(cx, cy, r, a0 * math.pi, (a0 + 0.5) * math.pi)
+        cr.close_path()
+        cr.set_source_rgba(0.02, 0.09, 0.09, 0.96)
+        cr.fill_preserve()
+        cr.set_source_rgba(*col, 0.6)
+        cr.stroke()
+        cr.set_source_rgb(0.93, 0.98, 0.96)
+        cr.move_to(bx + 12, by + 7)
+        PangoCairo.show_layout(cr, big[0])
+        cr.set_source_rgb(*soft)
+        cr.move_to(bx + 12, by + 9 + big[2])
+        PangoCairo.show_layout(cr, small[0])
 
 
 class DrivesPage:
@@ -151,6 +252,7 @@ class DrivesPage:
         self.goto = None                         # set by the window: goto(section, tab)
         self.tab = "overview"
         self.pick = ""                           # the drive shown on Health
+        self.trend, self.trend_days = "", 30     # the chart's picked counter ("" = what matters most), its days
         self.disks: List[holds.Disk] = []
         self.problems: List[drive_checks.Problem] = []
         self.hist: Dict = {}
@@ -526,19 +628,7 @@ class DrivesPage:
             if about(p, d):
                 b.pack_start(self._problem_row(p), False, False, 0)
         two = Cols(2, spacing=12)
-        tr_card = _card(spacing=8)
-        key, name = self._trend_key(d)
-        s = drive_checks.series(self.hist, d, key, 30) if key else []
-        tr_card.pack_start(_label(tr("LAST 30 DAYS · {0}").format(tr(name).upper()) if key else "LAST 30 DAYS", "card-title"),
-                           False, False, 0)
-        if len(s) >= 2:
-            grown, days = s[-1][1] - s[0][1], drive_checks.span_days(s)
-            tr_card.pack_start(Trend([v for _d, v in s], "warn" if grown > 0 and key != "wear" else "ok"), False, False, 0)
-            tr_card.pack_start(_label(tr("Grew by {0} in {1} days.").format(f"{grown:g}", days) if grown > 0 else
-                                      tr("No change in {0} days.").format(days), "card-note", wrap=True), False, False, 0)
-        else:
-            tr_card.pack_start(_label("PlunderGear writes the counters down once a day - the line shows up from "
-                                      "tomorrow.", "card-note", wrap=True), False, False, 0)
+        tr_card = self._trend_card(d)
         two.add_cell(tr_card)
         st = _card(spacing=8)
         st.pack_start(_label("SMART SELF-TEST", "card-title"), False, False, 0)
@@ -592,6 +682,64 @@ class DrivesPage:
             more.add_item(_button(tr(drive_tools.TOOLS[key2][1]) + "…", cb=lambda k=key2: self.tool(k, d)))
         more.add_item(_button("Every tool →", cb=lambda: self.go("tools")))
         b.pack_start(more, False, False, 0)
+
+    def _trend_card(self, d):
+        """The last 30 (or all 120 kept) days of one counter; chips pick which one."""
+        card = _card(spacing=8)
+        have = [x for x in TRENDS if len(drive_checks.series(self.hist, d, x[0], 120)) >= 2]
+        if not have:
+            card.pack_start(_label("LAST 30 DAYS", "card-title"), False, False, 0)
+            card.pack_start(_label("PlunderGear writes the counters down once a day - the line shows up from "
+                                   "tomorrow.", "card-note", wrap=True), False, False, 0)
+            return card
+        st = {"key": self.trend if self.trend in [x[0] for x in have] else self._trend_key(d)[0], "days": self.trend_days}
+        if st["key"] not in [x[0] for x in have]:
+            st["key"] = have[0][0]
+        longer = any(r[0] < time.strftime("%Y-%m-%d", time.localtime(time.time() - 30 * 86400))
+                     for r in self.hist.get(drive_checks.drive_id(d), []))
+
+        def show():
+            for c in card.get_children():
+                c.destroy()
+            key, name, unit = next(x for x in have if x[0] == st["key"])
+            days = st["days"] if longer else 30
+            s = drive_checks.series(self.hist, d, key, days)
+            head = tr("LAST 30 DAYS · {0}") if days == 30 else tr("LAST 120 DAYS · {0}")
+            card.pack_start(_label(head.format(tr(name).upper()), "card-title", wrap=True), False, False, 0)
+            chips = Wrap(6)
+            if len(have) > 1:
+                for k, n, _u in have:
+                    chips.add_item(_button(n, "chip chip-on" if k == key else "chip", cb=lambda k=k: pick("key", k)))
+            if longer:
+                for n_days, text in ((30, "30 days"), (120, "120 days")):
+                    chips.add_item(_button(text, "chip chip-on" if n_days == days else "chip",
+                                           cb=lambda n_days=n_days: pick("days", n_days)))
+            if chips.items:
+                card.pack_start(chips, False, False, 0)
+            if len(s) < 2:
+                card.pack_start(_label("Nothing written down in these days yet.", "card-note", wrap=True), False, False, 0)
+            else:
+                v = [x[1] for x in s]
+                grown, span = v[-1] - v[0], drive_checks.span_days(s)
+                if key == "temp":                    # goes up and down: what it was between, never "grew"
+                    warn, hot = (50, 60) if d.kind == "hdd" else (65, 75)
+                    lvl = "bad" if max(v) >= hot else "warn" if max(v) >= warn else "ok"
+                    line = tr("Lowest {0} °C, highest {1} °C, on average {2} °C.").format(
+                        f"{min(v):.0f}", f"{max(v):.0f}", f"{sum(v) / len(v):.0f}")
+                else:                                # head parks and wear grow on a healthy drive too
+                    lvl = "warn" if grown > 0 and key not in ("wear", "parks") else "ok"
+                    line = (tr("Grew by {0} in {1} days.").format(f"{grown:,.0f}{unit}", span) if grown > 0 else
+                            tr("No change in {0} days.").format(span))
+                card.pack_start(Trend(s, unit, lvl), False, False, 0)
+                card.pack_start(_label(line, "card-note", wrap=True), False, False, 0)
+            card.show_all()
+
+        def pick(what, value):
+            st[what] = value
+            self.trend, self.trend_days = st["key"], st["days"]       # the same on the next drive
+            GLib.idle_add(lambda: show())                             # the pressed chip goes: not inside its own click
+        show()
+        return card
 
     def _trend_key(self, d):
         h = d.health or {}

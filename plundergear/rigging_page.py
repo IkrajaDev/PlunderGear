@@ -23,6 +23,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear import dialogs  # noqa: E402
 from plundergear.dialogs import no_wheel
 from plundergear import i18n, plasma, reflow, theme  # noqa: E402
@@ -627,6 +628,7 @@ class PanelStrip(Gtk.DrawingArea):
 class RiggingPage:
     def __init__(self, cargo=None):
         self.cargo = cargo                           # its job line installs what OCR needs
+        self.fa_versions = {}                        # kernel -> what its version window opens with
         tab = os.environ.get("PLUNDERGEAR_RIG_TAB") or "panel"
         self.tab = tab if tab in dict(TABS) and (tab not in KDE_ONLY or tray_mod.on_kde()) else "panel"
         self.deck = None                             # Desktop > Widgets: the graphics cards' names, drivetemp
@@ -699,7 +701,7 @@ class RiggingPage:
     # ---------------------------------------------------------------- data
     def reload(self):
         def work():
-            lay = plasma.read_layout()
+            lay = attempt(lambda e: plasma.Layout(ok=False, error=str(e)), plasma.read_layout)
             GLib.idle_add(self._loaded, lay)
         threading.Thread(target=work, daemon=True).start()
 
@@ -836,7 +838,9 @@ class RiggingPage:
             c.pack_start(_label("Plasma didn't answer", "hero-title"), False, False, 0)
             c.pack_start(_label("The panel can be set up here while Plasma runs. " + self.new.error,
                                 "card-note", wrap=True), False, False, 0)
-            c.pack_start(_button("Try again", "accent", cb=self.reload), False, False, 0)
+            again = _button("Try again", "accent", cb=self.reload)
+            again.set_halign(Gtk.Align.START)
+            c.pack_start(again, False, False, 0)
             self.body.pack_start(c, False, False, 0)
             return
         lines = plasma.changes(self.old, self.new)
@@ -1561,9 +1565,12 @@ class RiggingPage:
             if not mc.available():
                 GLib.idle_add(self._mic_loaded, None, then_show)
                 return
-            mc.refresh_files()
-            st = mc.state()
-            GLib.idle_add(self._mic_loaded, (st, mc.mics(st.filter_mic)), then_show)
+            attempt(None, mc.refresh_files)
+
+            def read():
+                st = mc.state()
+                return st, mc.mics(st.filter_mic)
+            GLib.idle_add(self._mic_loaded, attempt(None, read), then_show)
         threading.Thread(target=work, daemon=True).start()
 
     def _mic_loaded(self, data, then_show):
@@ -1665,8 +1672,10 @@ class RiggingPage:
             c.pack_start(_label("The sound system doesn't answer", "hero-title"), False, False, 0)
             c.pack_start(_label("It needs PipeWire with pipewire-pulse running.",
                                 "card-note", wrap=True), False, False, 0)
-            c.pack_start(_button("Try again", "accent", cb=lambda: (setattr(self, "mic", None),
-                                                                     self.show_tab("microphone"))), False, False, 0)
+            again = _button("Try again", "accent", cb=lambda: (setattr(self, "mic", None),
+                                                                     self.show_tab("microphone")))
+            again.set_halign(Gtk.Align.START)
+            c.pack_start(again, False, False, 0)
             self.body.pack_start(c, False, False, 0)
             return
         st, mics = self.mic
@@ -2172,13 +2181,19 @@ class RiggingPage:
         def work():
             try:
                 tws = tweaks.all_tweaks()
+                moved = tweaks.drifted(tws)
             except Exception as e:                       # noqa: BLE001 - shown on the tab
-                tws = str(e)
-            GLib.idle_add(done, tws)
+                tws, moved = str(e), []
+            GLib.idle_add(done, tws, moved)
 
-        def done(tws):
-            self.tw_list = tws
-            if self.tab == "tweaks":
+        def done(tws, moved):
+            def sig(ts, mv):
+                return [(t.id, t.on, t.shown, t.by_distro) for t in ts] + [(t.id, w) for t, w in mv] \
+                    if isinstance(ts, list) else ts
+            same = sig(tws, moved) == sig(getattr(self, "tw_list", None), getattr(self, "tw_moved", []))
+            self.tw_list, self.tw_moved, self.tw_at = tws, moved, time.monotonic()
+            self.tw_when = time.strftime("%H:%M")
+            if self.tab == "tweaks" and not same:        # nothing new: the page isn't built again under the pointer
                 self.show_tab("tweaks")
             return False
         threading.Thread(target=work, daemon=True).start()
@@ -2207,6 +2222,9 @@ class RiggingPage:
             self.body.pack_start(_label("Couldn't read the settings: " + tws, "card-note", wrap=True), False, False, 0)
             return
         busy = self._tw_job() is not None
+        if not busy and time.monotonic() - getattr(self, "tw_at", 0) > 60:
+            self.tw_at = time.monotonic()                # opened again later: looked at again, quietly
+            self._tw_reload()
         rec = tweaks.recommended(tws)
         can = {t.id: t for t in tws if t.shown and not t.by_distro}
         self.tw_pending = {k: v for k, v in self.tw_pending.items() if k in can and can[k].on != v}
@@ -2232,6 +2250,33 @@ class RiggingPage:
             rc.pack_end(rb, False, False, 0)
             self.body.pack_start(rc, False, False, 0)
 
+        # -- user 01-01: something (an update, another program) changed what was set here: said, one button puts it back
+        moved = [] if busy else getattr(self, "tw_moved", [])
+        if moved:
+            n = len(moved)
+            mc = _card("hero", "warn-hero", spacing=12)
+            mc.pack_start(_label(f"{n} tweaks are no longer as you set them" if n > 1 else
+                                 "1 tweak is no longer as you set it", "hero-title", wrap=True), False, False, 0)
+            for t, why in moved:
+                line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                line.pack_start(_label(t.title, "card-value-sm", wrap=True), False, False, 0)
+                line.pack_start(_label(tweaks.DRIFT[why], "card-note", wrap=True), False, False, 0)
+                mc.pack_start(line, False, False, 0)
+            mb = reflow.wrap(10)
+            ids = [t.id for t, _w in moved]
+            reflow.wrap_add(mb, _button("Fix all" if n > 1 else "Fix", "accent",
+                                        cb=lambda: self._tw_apply({i: True for i in ids})))
+
+            def leave():
+                tweaks.leave(ids)
+                self.tw_moved = []
+                self.show_tab("tweaks")
+            lv = _button("Leave it as it is", "chip", cb=leave)
+            lv.set_tooltip_text("PlunderGear won't look after it until you switch it here again")
+            reflow.wrap_add(mb, lv)
+            mc.pack_start(mb, False, False, 0)
+            self.body.pack_start(mc, False, False, 0)
+
         # -- one slim line: game ready or not, one button for the rest of the recommended
         top = _card("check-row", vertical=False, spacing=14)
         ok = all(want(t) for t in rec)
@@ -2245,6 +2290,9 @@ class RiggingPage:
                              wrap=True), False, False, 0)
         tb.pack_start(_label(f"{on_n} of {all_n} recommended settings on. ★ = recommended.", "card-note", wrap=True),
                       False, False, 0)
+        if not moved and not busy and getattr(self, "tw_when", ""):
+            tb.pack_start(_label(f"Checked at {self.tw_when}: everything is as you set it.", "card-note", wrap=True),
+                          False, False, 0)
         top.pack_start(tb, True, True, 0)
         if not ok:
             b = _button("Turn on the recommended", "accent", icon="starred-symbolic", sensitive=not busy,
@@ -2476,9 +2524,19 @@ class RiggingPage:
                 res = str(e)
             GLib.idle_add(done, res)
 
+        def versions(names, known):
+            """The version windows' lists, ready before they are opened (nothing is asked on the internet)."""
+            for n in names:
+                vs = firstaid.kernel_versions(n, online=False)
+                GLib.idle_add(lambda n=n, vs=vs: known.update({n: vs}))     # update: None = once
+
         def done(res):
             self.fa_checking = False
             self.fa = res
+            self.fa_versions = {}                    # a kernel may have changed: known again in a moment
+            if isinstance(res, tuple):
+                names = [k.name for k in res[1] if not k.aur]
+                threading.Thread(target=versions, args=(names, self.fa_versions), daemon=True).start()
             self.fa_when = time.strftime("%H:%M")
             n = len(res[0]) if isinstance(res, tuple) else 0
             b = self.tab_buttons.get("firstaid")
@@ -2492,7 +2550,33 @@ class RiggingPage:
             return False
         threading.Thread(target=work, daemon=True).start()
 
+    def tweaks_watch(self):
+        """In the background: did an update or another program change a tweak? A notification, once for each."""
+        from plundergear import tweaks
+        if self._tw_job() is not None or getattr(self, "_tw_watching", False):
+            return
+        self._tw_watching = True
+
+        def work():
+            try:
+                found = tweaks.drifted(tweaks.all_tweaks())
+                new = tweaks.news(found)
+                if new:
+                    subprocess.Popen(["notify-send", "-a", "PlunderGear", "-i", "preferences-system", "--",
+                                      tr("Tweaks were changed"),
+                                      tr("No longer as you set them: {0}. System > Tweaks puts them back.").format(
+                                          ", ".join(tr(t.title) for t in new))],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    GLib.idle_add(lambda: (self._tw_reload(), False)[1])
+            except Exception as e:                       # noqa: BLE001 - only a look: the next one tries again
+                print("tweaks watch:", e, flush=True)
+            finally:
+                self._tw_watching = False
+        threading.Thread(target=work, daemon=True).start()
+
     def _fa_job_elsewhere(self, job):
+        if job.action != "tweaks" and not os.environ.get("PLUNDERGEAR_DRYRUN"):
+            self.tweaks_watch()                          # an update just ran here
         if job.action != "firstaid" and getattr(self, "fa", None) is not None and not getattr(self, "fa_checking", False):
             self._fa_check()
 
@@ -2627,6 +2711,11 @@ class RiggingPage:
                 t2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                 head = reflow.wrap(8)                            # the tags go on a new line when narrow
                 reflow.wrap_add(head, _label(k.title, "card-value-sm"))
+                if k.newest and not k.installed:
+                    tag = _label(firstaid.short_version(k.newest), "src-tag src-tag-on")
+                    tag.set_valign(Gtk.Align.CENTER)
+                    tag.set_tooltip_text("The newest version")
+                    reflow.wrap_add(head, tag)
                 for show, text, css in ((k.running, "RUNNING NOW", "news-tag news-tag-new"),
                                         (k.default and k.installed and n_inst > 1, "STARTS BY ITSELF", "src-tag"),
                                         (k.held, "KEPT AT THIS VERSION", "src-tag src-tag-warn"),
@@ -2648,7 +2737,7 @@ class RiggingPage:
                     b = _button("Install", "accent", sensitive=not busy, cb=lambda k=k: self._fa_kernel("install", k))
                     b.set_valign(Gtk.Align.CENTER)
                     btns.append(b)
-                    if not k.aur:                    # the AUR keeps no older builds
+                    if not k.aur and k.name != firstaid.FR.MAINLINE:    # no older builds kept there
                         vb = _button("Other version…", "chip", sensitive=not busy,
                                      cb=lambda k=k: self._fa_versions(k))
                         vb.set_valign(Gtk.Align.CENTER)
@@ -2697,6 +2786,9 @@ class RiggingPage:
             # user 11-30: groups instead of one long list - what is on the computer first, then what can come
             self.body.pack_start(_label("On this computer", "card-value-sm"), False, False, 0)
             self.body.pack_start(group_card([k for k in kernels if k.installed]), False, False, 0)
+            if any(k.installed and k.name == firstaid.FR.MAINLINE for k in kernels):
+                self.body.pack_start(self._mainline_warning(), False, False, 0)
+                self.body.pack_start(self._mainline_problems(), False, False, 0)
             for gkey, gtitle, gnote in firstaid.KERNEL_GROUPS:
                 ks = [k for k in kernels if not k.installed and k.group == gkey]
                 if not ks:
@@ -2706,7 +2798,11 @@ class RiggingPage:
                 head.pack_start(_label(gtitle, "card-value-sm"), False, False, 0)
                 head.pack_start(_label(gnote, "card-note", wrap=True), False, False, 0)
                 self.body.pack_start(head, False, False, 0)
+                if gkey == "mainline":
+                    self.body.pack_start(self._mainline_warning(), False, False, 0)
                 self.body.pack_start(group_card(ks), False, False, 0)
+                if gkey == "mainline":
+                    self.body.pack_start(self._mainline_problems(), False, False, 0)
             if self._cachyos_left():
                 # no CachyOS kernel, its package source still on (the user kept it, or the removal stopped)
                 c = _card("check-row", vertical=False, spacing=14)
@@ -2737,6 +2833,102 @@ class RiggingPage:
                 c.set_margin_top(10)
                 self.body.pack_start(c, False, False, 0)
 
+    @staticmethod
+    def _mainline_warning(chars: int = 0) -> Gtk.Widget:
+        """User 01-01: said loudly - on the Kernels tab and in the question before it is installed."""
+        box = Gtk.Box(spacing=14)
+        box.get_style_context().add_class("warn-box")
+        from plundergear import icons
+        pic = icons.lucide("triangle-alert", 24)
+        pic.get_style_context().add_class("warn-text")
+        pic.set_valign(Gtk.Align.CENTER)
+        box.pack_start(pic, False, False, 0)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t.pack_start(_label("Mainline: not for everyday use", "card-value-sm warn-text", wrap=True), False, False, 0)
+        note = _label("Updates bring test versions (rc) by themselves. Games, drivers or the start of the computer "
+                      "may break - always keep another kernel.", "card-note", wrap=True)
+        if chars:                                    # in a question window: it would pull it as wide as the line
+            note.set_max_width_chars(chars)
+        t.pack_start(note, False, False, 0)
+        box.pack_start(t, True, True, 0)
+        return box
+
+    def _mainline_problems(self) -> Gtk.Widget:
+        """User 01-01: what is known to be broken in the newest kernel - the kernel developers' own regression list,
+        closed at first, asked for when it is opened."""
+        from plundergear import firstaid, icons
+        card = _card(spacing=8)
+        head = Gtk.Button()
+        head.set_relief(Gtk.ReliefStyle.NONE)
+        head.get_style_context().add_class("fold-head")
+        line = Gtk.Box(spacing=10)
+        chev = Gtk.Stack()
+        for name in ("chevron-right", "chevron-down"):
+            chev.add_named(icons.lucide(name, 16), name)
+        line.pack_start(chev, False, False, 0)
+        line.pack_start(_label("Known problems", "card-value-sm"), False, False, 0)
+        head.add(line)
+        card.pack_start(head, False, False, 0)
+        inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        inside.set_no_show_all(True)
+        card.pack_start(inside, False, False, 0)
+        st = {"alive": True}
+        card.connect("destroy", lambda *_: st.update(alive=False))
+
+        def web(url):
+            Gtk.show_uri_on_window(self.widget.get_toplevel(), url, Gdk.CURRENT_TIME)
+
+        def fill(*rows):
+            for c in inside.get_children():
+                c.destroy()
+            for r in rows:
+                r.show_all()
+                inside.pack_start(r, False, False, 0)
+
+        def show(bugs):
+            if not st["alive"]:
+                return False
+            if bugs is None:
+                fill(_label("The list didn't answer - try again in a minute.", "card-note", wrap=True))
+                return False
+            rows = [_label("Open problems that came with this kernel, from the kernel developers' own list - the latest "
+                           "news first. Most concern one device or program.", "card-note", wrap=True)]
+            if not bugs:
+                rows.append(_label("None known right now.", "card-value-sm", wrap=True))
+            for b in bugs[:12]:
+                row = Gtk.Box(spacing=12)
+                row.set_margin_top(4)
+                t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                t.pack_start(_label(i18n.Raw(b.title), "card-value-sm", wrap=True), False, False, 0)
+                day = time.strftime("%Y-%m-%d", time.localtime(b.reported))
+                t.pack_start(_label(f"Reported: {day} - a fix is in the works" if b.fix else f"Reported: {day}",
+                                    "card-note", wrap=True), False, False, 0)
+                row.pack_start(t, True, True, 0)
+                go = _button("Details", "chip", cb=lambda b=b: web(b.link))
+                go.set_valign(Gtk.Align.CENTER)
+                row.pack_end(go, False, False, 0)
+                rows += [Gtk.Separator(), row]
+            full = _button(f"The whole list ({len(bugs)})", "chip", cb=lambda: web(firstaid.REGZBOT))
+            full.set_halign(Gtk.Align.START)
+            full.set_margin_top(6)
+            fill(*rows, full)
+            return False
+
+        def opened(on):
+            self.ml_open = on                        # the tab is built again after each job: it stays as it was
+            chev.set_visible_child_name("chevron-down" if on else "chevron-right")
+            inside.set_visible(on)
+            if on and not inside.get_children():
+                fill(_label("Looking…", "card-note"))
+                threading.Thread(target=lambda: GLib.idle_add(show, firstaid.mainline_bugs()), daemon=True).start()
+            elif not on:
+                fill()                               # opened again: asked again (kept for an hour)
+        head.connect("clicked", lambda *_: opened(not inside.get_visible()))
+        if getattr(self, "ml_open", False):
+            chev.show_all()
+            opened(True)
+        return card
+
     def _fa_update_first(self) -> bool:
         """Arch way: a kernel goes only on an up-to-date system (else it is half an update). True = stopped."""
         ups = getattr(self.cargo, "updates", None) or {}
@@ -2757,33 +2949,21 @@ class RiggingPage:
         from plundergear import firstaid
         if self._fa_update_first():
             return
-        self.fa_looking = k.name
-
-        def work():
-            vs = firstaid.kernel_versions(k.name)
-            GLib.idle_add(show, vs)
-
-        def show(vs):
-            self.fa_looking = None
-            if not vs:
-                from plundergear import dialogs
-                dialogs.ask(self.widget.get_toplevel(), None, "No versions found",
-                            "The archive didn't answer - try again in a minute.", ok="OK", cancel="")
-                return False
-            self._fa_pick(k, vs)
-            return False
-        threading.Thread(target=work, daemon=True).start()
+        # user 01-01: it opens at once - with what is known already; the archive is asked while it is open
+        vs = self.fa_versions.get(k.name)
+        self._fa_pick(k, vs if vs is not None else firstaid.kernel_versions(k.name, online=False))
 
     def _fa_pick(self, k, vs):
-        """Every version the archive has: a search box (7.3 / 6.18.4 ...) and pages of PAGE, newest first."""
+        """Every version the archive has: a search box (7.3 / 6.18.4 ...) and pages of PAGE, newest first. vs: what is
+        known already; the archive's answer comes into the open window."""
         from plundergear import dialogs, firstaid
         page_size = 12
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         search = Gtk.SearchEntry()
-        search.set_placeholder_text(f"Search {len(vs)} versions - e.g. 6.18 or 7.2.4")
         box.pack_start(search, False, False, 0)
         lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        lst.set_size_request(460, 46 * min(page_size, len(vs)) + 8)
+        rows = page_size if k.name in firstaid.FR.ARCHIVE else min(page_size, max(1, len(vs)))   # no jump later
+        lst.set_size_request(460, 46 * rows + 8)
         box.pack_start(lst, False, False, 0)
         nav = Gtk.Box(spacing=8)
         prev_b = _button("‹ Newer", "chip")
@@ -2798,12 +2978,26 @@ class RiggingPage:
         box.pack_start(_label("One version per kernel: it replaces the installed one."
                               if k.installed else "Installed with its headers - it joins the boot menu.",
                               "card-note", wrap=True), False, False, 0)
-        start = next((v for v in vs if v.installed), None) or next((v for v in vs if v.newest), vs[0])
-        st = {"v": start, "page": 0, "shown": vs}
+
+        def first_pick(vs):
+            return next((v for v in vs if v.installed), None) or next((v for v in vs if v.newest), vs[0] if vs else None)
+        start = first_pick(vs)
+        st = {"v": start, "page": 0, "shown": vs, "auto": False, "mine": False, "vs": vs, "open": True, "asking": True}
+
+        def set_keep(on):
+            st["auto"] = True
+            keep.set_active(on)
+            st["auto"] = False
+
+        def keep_toggled(_b):
+            if not st["auto"]:
+                st["mine"] = True                  # the user's own choice: another version doesn't change it back
+        keep.connect("toggled", keep_toggled)
 
         def pick(v):
             st["v"] = v
-            keep.set_active(not v.newest)          # an older one: kept, else the next update replaces it
+            if not st["mine"]:
+                set_keep(k.held if v.installed else not v.newest)   # an older one: kept, else an update replaces it
 
         def render():
             for c in lst.get_children():
@@ -2821,7 +3015,7 @@ class RiggingPage:
                 line.pack_start(_label(firstaid.short_version(v.version), "card-value-sm"), False, False, 0)
                 for show, text, css in ((v.newest, "NEWEST", "news-tag news-tag-new"),
                                         (v.installed, "INSTALLED", "src-tag src-tag-on"),
-                                        (v.local and not v.installed, "ON THIS COMPUTER", "src-tag")):
+                                        (v.local and not v.installed, "DOWNLOADED", "src-tag")):
                     if show:
                         tag = _label(text, css)
                         tag.set_valign(Gtk.Align.CENTER)
@@ -2834,8 +3028,11 @@ class RiggingPage:
                     rb.set_active(True)
                 rb.connect("toggled", lambda b, v=v: b.get_active() and pick(v))
             if not shown:
-                lst.pack_start(_label("No version matches.", "card-note", xalign=0.5), False, False, 12)
-            where.set_text(f"Page {st['page'] + 1} of {pages}" if shown else "")
+                lst.pack_start(_label("No version matches." if st["vs"] else "Looking for versions…" if st["asking"] else
+                                      "The archive didn't answer - try again in a minute.", "card-note", xalign=0.5,
+                                      wrap=True), False, False, 12)
+            where.set_text("" if not shown else "Looking for versions…" if st["asking"] and pages == 1 and
+                           not search.get_text() else f"Page {st['page'] + 1} of {pages}")
             prev_b.set_sensitive(st["page"] > 0)
             next_b.set_sensitive(st["page"] < pages - 1)
             lst.show_all()
@@ -2844,21 +3041,52 @@ class RiggingPage:
             st["page"] += d
             render()
 
-        def searched(_e):
+        def match():
             q = search.get_text().strip().lower()
             # 7.2 finds 7.2, 7.2.1 ... but not 6.17.2 or 7.20
-            st["shown"] = [v for v in vs if not q or re.match(re.escape(q) + r"(?![0-9])", v.version.lower())]
+            st["shown"] = [v for v in st["vs"] if not q or re.match(re.escape(q) + r"(?![0-9])", v.version.lower())]
+            search.set_placeholder_text(f"Search {len(st['vs'])} versions - e.g. 6.18 or 7.2.4")
+
+        def searched(_e):
+            match()
             st["page"] = 0
             render()
+
+        def ask_archive():
+            try:
+                new = firstaid.kernel_versions(k.name)
+            except Exception:                        # noqa: BLE001 - what is known already stays
+                new = None
+            GLib.idle_add(answered, new)
+
+        def answered(new):
+            if new:
+                self.fa_versions[k.name] = new
+            if not st["open"]:
+                return False
+            st["asking"] = False
+            if new and new != st["vs"]:
+                was = st["v"].version if st["v"] else ""
+                st["vs"] = new
+                st["v"] = next((v for v in new if v.version == was), None) or first_pick(new)
+                match()
+                if not was or not st["mine"] and st["v"].version != was:
+                    set_keep(k.held if st["v"].installed else not st["v"].newest)
+            render()
+            return False
         prev_b.connect("clicked", lambda _b: turn(-1))
         next_b.connect("clicked", lambda _b: turn(1))
         search.connect("search-changed", searched)
-        st["page"] = vs.index(start) // page_size
+        match()
+        if start is not None:
+            st["page"] = vs.index(start) // page_size
+            set_keep(k.held if start.installed else not start.newest)
         render()
-        keep.set_active(k.held if start.installed else not start.newest)
         box.show_all()
+        threading.Thread(target=ask_archive, daemon=True).start()
         ok, _i = dialogs.ask(self.widget.get_toplevel(), None, f"{k.title}: which version?", "", ok="Install",
                              field=box)
+        st["open"] = False
         v = st["v"]
         if not ok or v is None or v.installed and keep.get_active() == k.held:
             return
@@ -2898,6 +3126,9 @@ class RiggingPage:
                 first = "XanMod's ready-made build from the AUR, with its headers."
             elif k.name.startswith("linux-cachyos") and not _fr_cachyos_on():
                 first = "Adds CachyOS's package source, then the kernel."
+            elif k.name == firstaid_root.MAINLINE and not firstaid_root.miffe_repo_on():
+                first = ("Adds the package source of miffe, who also maintains this kernel in the AUR - not Arch's "
+                         "own. Then the kernel. Removing the kernel takes the source out again.")
             else:
                 first = "The kernel with its headers."
             try:
@@ -2965,6 +3196,7 @@ class RiggingPage:
         return plan_dialog.ask(self.widget.get_toplevel(), title, ok, text=text,
                                icon=self.FA_ICONS.get(action, "cpu" if action.startswith("kernel:") else "wrench"),
                                notes=[plan_dialog.SNAPSHOT] if snap else [],
+                               extra=self._mainline_warning(54) if action == "kernel:install:linux-mainline" else None,
                                exact=lambda: [("", exact.firstaid(action))])
 
     @staticmethod

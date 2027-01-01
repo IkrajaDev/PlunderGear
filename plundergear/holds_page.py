@@ -21,6 +21,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear import dialogs  # noqa: E402
 from plundergear.dialogs import no_wheel
 from plundergear import holds  # noqa: E402
@@ -731,8 +732,8 @@ class HoldsPage:
         self._sig = self._signature()
 
         def work():
-            ds = holds.read_disks()
-            holds.read_health(ds)
+            ds = attempt([], holds.read_disks)
+            attempt(None, holds.read_health, ds)
             GLib.idle_add(self._loaded, ds)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1247,7 +1248,7 @@ class HoldsPage:
         self._redraw()
 
         def work():
-            ok, msg = fn(target)
+            ok, msg = attempt(lambda e: (False, str(e)), fn, target)
             GLib.idle_add(self._at_once_done, ok, msg)
         threading.Thread(target=work, daemon=True).start()
 

@@ -8,6 +8,7 @@ and Flathub's AppStream file are read straight from disk. Only the AUR is asked 
 One program = one Entry, even if it can come from several sources.
 """
 
+import difflib
 import gzip
 import functools
 import json
@@ -19,9 +20,11 @@ import subprocess
 import threading
 import tarfile
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from urllib.parse import urlparse
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -231,7 +234,7 @@ def load_pacman_sync() -> Dict[str, SourceRef]:
                                            int((d.get("ISIZE") or ["0"])[0] or 0))
                     descs[name] = (d.get("DESC") or [""])[0]
                     urls[name] = (d.get("URL") or [""])[0]
-        except (OSError, tarfile.TarError):
+        except (OSError, tarfile.TarError, EOFError, zlib.error):       # cut short: the other repositories still show
             continue
     load_pacman_sync.descs = descs  # type: ignore[attr-defined]
     load_pacman_sync.urls = urls    # type: ignore[attr-defined]
@@ -314,7 +317,7 @@ def _components(xml_gz: Path):
 def _parse_appstream(xml_gz: Path, icon_dir: Path) -> Iterable[dict]:
     try:
         return _parse_components(_components(xml_gz), icon_dir)
-    except (OSError, ET.ParseError, EOFError):
+    except (OSError, ET.ParseError, EOFError, zlib.error):
         return []
 
 
@@ -367,7 +370,24 @@ def _parse_components(comps, icon_dir: Path) -> List[dict]:
 
 def _tokens(text: str) -> List[str]:
     """Words for matching: a search word must be the START of one (no 'yay' in 'display')."""
-    return [w for w in re.split(r"[^0-9a-z+#]+", text) if w]
+    return [w for w in re.split(r"[^\w+#]+|_", text) if w]
+
+
+def plain(text: str) -> str:
+    """Lower case without accents: "bongeszo" finds "Böngésző"."""
+    text = text.lower()
+    return text if text.isascii() else "".join(c for c in unicodedata.normalize("nfkd".upper(), text)
+                                               if not unicodedata.combining(c))
+
+
+def own_words(e: "Entry") -> str:
+    """A pick's sentence and categories in the language PlunderGear speaks: "böngésző" finds the browsers."""
+    if e.pick is None:
+        return ""
+    from plundergear import i18n
+    titles = dict(catalog.CATEGORIES)
+    return plain(" ".join([str(i18n.whole(e.pick.summary))] +
+                          [str(i18n.tr(titles.get(c, ""))) for c in [e.pick.category] + e.pick.also]))
 
 
 def _site(url: str) -> str:
@@ -636,7 +656,7 @@ class Index:
 
     # -- search
     def search(self, query: str, all_packages: bool = False, limit: int = 200) -> List[Entry]:
-        words = [w for w in re.split(r"\s+", query.lower().strip()) if w]
+        words = [w for w in re.split(r"\s+", plain(query).strip()) if w]
         if not words:
             return []
         scored = []
@@ -651,7 +671,7 @@ class Index:
                 if name in self.by_pkg or not self.shown_package(name):
                     continue
                 desc = self.pacman_desc.get(name, "")
-                hay_name, hay = name.lower(), desc.lower()
+                hay_name, hay = name.lower(), plain(desc)
                 toks = _tokens(hay_name + " " + hay)
                 if all(any(tok.startswith(w) for tok in toks) for w in words):
                     s = 50 if hay_name == " ".join(words) else 30 if all(w in hay_name for w in words) else 10
@@ -659,10 +679,17 @@ class Index:
         scored.sort(key=lambda x: (-x[0], x[1].name.lower()))
         return [e for _s, e in scored[:limit]]
 
+    def suggest(self, query: str) -> str:
+        """A program's name close to a mistyped one ("fierfox" -> Firefox), "" = none."""
+        names = {plain(e.name): e.name for e in sorted(self.entries, key=lambda e: e.popularity) if not e.hidden}
+        hit = difflib.get_close_matches(plain(query.strip()), names, n=1, cutoff=0.75)
+        return names[hit[0]] if hit else ""
+
     @staticmethod
     def _score(e: Entry, words: List[str]) -> int:
-        name = e.name.lower()
-        hay = " ".join((name, e.summary.lower(), e.keywords, " ".join(s.name.lower() for s in e.sources)))
+        name = plain(e.name)
+        hay = " ".join((name, plain(e.summary), e.keywords, " ".join(s.name.lower() for s in e.sources),
+                        own_words(e)))
         tokens = _tokens(hay)
         if not all(w in name or any(tok.startswith(w) for tok in tokens) for w in words):
             return 0
@@ -743,7 +770,7 @@ class Index:
             return any(f" {w}" in hay for w in words)
         return False
 
-    def in_category(self, key: str, limit: int = 48) -> List[Entry]:
+    def in_category(self, key: str, limit: int = 100000) -> List[Entry]:
         """Apps (not our picks) of this category - by AppStream category or by its words:
         not installed first, then most popular; one card per Arch package / name."""
         _line, cats, words = catalog.CATEGORY_INFO.get(key, ("", [], []))
@@ -769,11 +796,7 @@ class Index:
         return out
 
     def count_in_category(self, key: str) -> int:
-        _line, cats, words = catalog.CATEGORY_INFO.get(key, ("", [], []))
-        cats = set(cats)
-        if not cats and not words:
-            return 0
-        return sum(1 for e in self.entries if not e.pick and not e.hidden and self._in_category(e, cats, words))
+        return len(self.in_category(key))          # the ones its page shows (one card per program)
 
     def refresh_installed(self, installed=None, fp=None) -> None:
         """After an install or removal: re-read what is installed (pacman local db + flatpak list) - or take
@@ -938,15 +961,42 @@ def aur_prefer_bin(name: str, timeout: float = 10.0) -> str:
     return name + "-bin" if res and not res[0].get("OutOfDate") else name
 
 
+class TooMany(Exception):
+    """The AUR has too many packages for so short a word."""
+
+
+def aur_pkgbase(name: str, timeout: float = 10.0) -> str:
+    """The recipe an AUR package is built from: its download has that name (usually the package's own)."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{AUR_RPC}/info?arg[]={urllib.parse.quote(name)}",
+                                                           headers={"User-Agent": "PlunderGear"}), timeout=timeout) as r:
+            res = json.load(r).get("results") or []
+    except (OSError, ValueError):
+        return name
+    base = str(res[0].get("PackageBase") or "") if res else ""
+    return base if re.fullmatch(r"[a-z0-9@_+][a-z0-9@._+-]*", base) else name
+
+
 def aur_search(query: str, timeout: float = 10.0) -> List[SourceRef]:
     """AUR packages matching the query (name + description), most popular first."""
     q = query.strip()
     if len(q) < 2:
         return []
-    url = f"{AUR_RPC}/search/{urllib.parse.quote(q)}?by=name-desc"
-    req = urllib.request.Request(url, headers={"User-Agent": "PlunderGear"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.load(r)
+
+    def ask(what: str, by: str) -> dict:
+        req = urllib.request.Request(f"{AUR_RPC}/search/{urllib.parse.quote(what)}?by={by}",
+                                     headers={"User-Agent": "PlunderGear"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    # the AUR looks for the text as it is: of several words the longest is asked, the others are looked for here
+    words = q.lower().split()
+    data = ask(max(words, key=len), "name-desc")
+    if data.get("type") == "error":                       # "Too many package results"
+        data = ask("-".join(words), "name")
+    if data.get("type") == "error":
+        raise TooMany(str(data.get("error")))
+    data["results"] = [p for p in data.get("results") or []
+                       if all(w in f"{p['Name']} {p.get('Description') or ''}".lower() for w in words)]
     installed = load_pacman_installed()
     out = []
     for p in data.get("results") or []:

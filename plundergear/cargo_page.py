@@ -282,9 +282,19 @@ def _brought_along(src: SourceRef) -> list:
     try:
         out = subprocess.run(["pacman", "-Rsp", "--print-format", "%n %s", src.name], capture_output=True,
                              text=True, timeout=20, env={**os.environ, "LC_ALL": "C"}).stdout
-        return [l.split() for l in out.splitlines() if len(l.split()) == 2 and l.split()[0] != src.name]
+        found = [l.split() for l in out.splitlines() if len(l.split()) == 2 and l.split()[0] != src.name]
+        from plundergear import drydock
+        # the kernel's firmware, the network... may have come in with it: then only the program itself goes
+        return [] if any(drydock.vital(n) for n, _b in found) else found
     except (OSError, subprocess.SubprocessError):
         return []
+
+
+def _remove_warning(srcs) -> str:
+    """Said instead of "your files stay" when the computer may not start, show the desktop or get online without it."""
+    from plundergear import drydock
+    names = [s.name for s in srcs if s.kind in ("pacman", "aur") and drydock.vital(s.name)]
+    return i18n.tr("Careful: the computer may not start or get online without {0}.").format(", ".join(names)) if names else ""
 
 
 def _brought_text(src: SourceRef, extra: list, short: bool = False) -> str:
@@ -608,7 +618,12 @@ class CargoPage:
 
     # ------------------------------------------------------------ loading
     def _load(self):
-        ix = load_index()
+        try:
+            ix = load_index()
+        except Exception as e:                    # noqa: BLE001 - else "Reading the program lists…" for ever
+            print("program lists:", e, flush=True)
+            GLib.idle_add(self._load_failed, str(e))
+            return
         ix.hide(sources.hidden())
         cached = popularity.load_cached()
         ix.apply_popularity(popularity.Scores(cached))
@@ -619,6 +634,22 @@ class CargoPage:
             except Exception:                     # offline: keep the old order
                 return
             GLib.idle_add(self._popularity_ready, data)
+
+    def _load_failed(self, why: str):
+        old = self.stack.get_child_by_name("loading")
+        for c in old.get_children():
+            old.remove(c)
+        old.set_orientation(Gtk.Orientation.VERTICAL)
+        old.pack_start(_label("The program lists could not be read", "card-value"), False, False, 0)
+        old.pack_start(_label(i18n.Raw(why[:300]), "card-note", wrap=True), False, False, 0)
+        b = Gtk.Button(label="Try again")
+        b.get_style_context().add_class("accent")
+        b.set_halign(Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: (b.set_sensitive(False),
+                                         threading.Thread(target=self._load, daemon=True).start()))
+        old.pack_start(b, False, False, 6)
+        old.show_all()
+        return False
 
     def _reload(self):
         """The program lists again, the page on screen stays."""
@@ -1000,7 +1031,8 @@ class CargoPage:
             pics.pack_start(more, False, False, 0)
         ok, _ = dialogs.ask(self._parent(), None if small else pics,
                             f"Remove {n} programs?" if n > 1 else f"Remove {found[0][0].name}?",
-                            "Your own files and settings stay.", ok=f"Remove all {n}" if n > 1 else "Remove",
+                            _remove_warning([src for _e, src, _x in found]) or "Your own files and settings stay.",
+                            ok=f"Remove all {n}" if n > 1 else "Remove",
                             danger=True, field=field)
         if not ok:
             return
@@ -1115,16 +1147,69 @@ class CargoPage:
             threading.Thread(target=work, daemon=True).start()
         self._update_top_btn()
 
-    def _section(self, title: str, entries: List[Entry], note: str = ""):
+    def _fill(self, flow, entries: List[Entry], first: int):
+        """The first cards, and all the others when the page is scrolled near its end: the list is never cut, and
+        hundreds of cards aren't made for nothing."""
+        rest = list(entries)
+        st = {"alive": True, "idle": 0}
+
+        def some(n):
+            for e in rest[:n]:
+                c = self._card(e)
+                c.show_all()
+                flow.add(c)
+            del rest[:n]
+        some(first)
+        if not rest:
+            return
+        box = flow.get_parent()
+        more = Gtk.Button(label=f"Show {len(rest)} more")
+        more.get_style_context().add_class("chip")
+        more.set_halign(Gtk.Align.CENTER)
+        box.pack_start(more, False, False, 4)
+        more.show()
+
+        def batch():
+            st["idle"] = 0
+            if not st["alive"]:
+                return False
+            some(12)
+            if rest:
+                more.set_label(f"Show {len(rest)} more")
+                look()
+            else:
+                more.destroy()
+            return False
+
+        def go():
+            if st["alive"] and rest and not st["idle"]:
+                st["idle"] = GLib.idle_add(batch, priority=GLib.PRIORITY_DEFAULT_IDLE)
+
+        def look(*_a):
+            at = more.translate_coordinates(scroller, 0, 0) if st["alive"] and more.get_mapped() else None
+            if at is not None and at[1] < scroller.get_allocated_height() * 1.6:       # soon on screen
+                go()
+        scroller = box.get_ancestor(Gtk.ScrolledWindow)
+        adj = scroller.get_vadjustment()
+        ids = [adj.connect("value-changed", look), adj.connect("changed", look)]
+
+        def gone(*_a):
+            st["alive"] = False
+            for i in ids:
+                adj.disconnect(i)
+            ids.clear()
+        more.connect("clicked", lambda *_: go())
+        more.connect("destroy", gone)
+
+    def _section(self, title: str, entries: List[Entry], note: str = "", first: int = 24):
         head = reflow.Flex(spacing=10, folded_spacing=2)      # a small window: the note under the title
         head.pack_start(_label(title, "section-title"), False, False, 0)
         if note:
             head.pack_start(_soft_note(note), True, True, 0)
         self._target.pack_start(head, False, False, 0)
         flow = self._flow(True)
-        for e in entries:
-            flow.add(self._card(e))
         self._target.pack_start(flow, False, False, 0)
+        self._fill(flow, entries, first)
 
     # ------------------------------------------------------------ home
     @staticmethod
@@ -1293,45 +1378,30 @@ class CargoPage:
         if picks:
             self._section("Our picks", picks, "what we would choose")
         more = self.index.in_category(key)
-        flow = spin = None
+        flow = None
         if more:
-            total = self.index.count_in_category(key)
             hd = reflow.Flex(spacing=10, folded_spacing=2)
             hd.pack_start(_label(f"More in {title}", "section-title", wrap=True), False, False, 0)
-            if total > len(more):
-                hd.pack_start(_soft_note(f"{len(more)} of {total} - search above to find the rest"), True, True, 0)
+            hd.pack_start(_soft_note(i18n.Raw(str(len(more)))), True, True, 0)
             self.cat_box.pack_start(hd, False, False, 0)
             flow = self._flow(True)
             self.cat_box.pack_start(flow, False, False, 0)
-            spin = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
-            sp = Gtk.Spinner()
-            sp.start()
-            spin.pack_start(sp, False, False, 0)
-            spin.pack_start(_label("Loading more programs…", "card-note"), False, False, 0)
-            self.cat_box.pack_start(spin, False, False, 8)
         self.cat_box.show_all()
         self.stack.set_visible_child_name("category")
         self.cat_scroll.get_vadjustment().set_value(0)
         if not more:
             self.cat_scroll.get_vadjustment().set_value(scroll)
             return
-        todo = list(more)
 
-        def batch():
-            if gen != self._cat_gen:              # another page was opened meanwhile
-                return False
-            for e in todo[:12]:
-                c = self._card(e)
-                c.show_all()
-                flow.add(c)
-            del todo[:12]
-            if todo:
-                return True
-            spin.destroy()
-            if scroll:
-                GLib.idle_add(lambda: self.cat_scroll.get_vadjustment().set_value(scroll) and False)
+        def fill():
+            if gen == self._cat_gen:              # no other page was opened meanwhile
+                # drawn again further down (something was installed): as many cards as it had
+                rows = int(scroll / 60) * max(1, flow.get_max_children_per_line()) if scroll else 0
+                self._fill(flow, more, 24 + rows)
+                if scroll:
+                    GLib.idle_add(lambda: self.cat_scroll.get_vadjustment().set_value(scroll) and False)
             return False
-        GLib.idle_add(batch, priority=GLib.PRIORITY_DEFAULT_IDLE)
+        GLib.idle_add(fill, priority=GLib.PRIORITY_DEFAULT_IDLE)
 
     # ------------------------------------------------------------ updates (shown here, installed in Dry dock)
     def _update_of(self, e: Entry):
@@ -1385,12 +1455,18 @@ class CargoPage:
         if self._checking:
             return
         self._checking = True
+        before = dict(self.updates)
         self.updates_btn.set_label("Checking for updates…")
         self.updates_btn.set_sensitive(False)        # never shown: updates live in Dry dock (user 11-24)
         self._tell()
 
         def work():
-            res = updates.check()
+            try:
+                res = updates.kept(updates.check(), before)
+            except Exception as e:                       # noqa: BLE001 - "Looking…" must not stay for ever
+                print("updates:", e, flush=True)
+                updates.ERRORS["pacman"] = -1
+                res = before
             GLib.idle_add(self._updates_ready, res)
 
         threading.Thread(target=work, daemon=True).start()
@@ -1500,6 +1576,10 @@ class CargoPage:
             self._section("Installed programs" if not q else f"Installed programs with “{q}”", items, f"{len(items)}")
         else:
             self.results_box.pack_start(_label(f"No installed program matches “{q}”.", "page-sub"), False, False, 0)
+        if q:                                    # bare packages too: they can only be found by their name
+            pk = [e for e in self.index.search(q, all_packages=True, limit=20000) if not e.is_app and e.installed]
+            if pk:
+                self._section("Other packages", pk, "libraries, tools and parts of programs", first=12)
         self.results_box.show_all()
         self.stack.set_visible_child_name("results")
 
@@ -1552,24 +1632,33 @@ class CargoPage:
     def _show_results(self, q: str):
         self._clear(self.results_box)
         self._target = self.results_box
-        apps = self.index.search(q, limit=60)
+        apps = self.index.search(q, limit=5000)
         if apps:
-            self._section("Programs", apps, f"{len(apps)}{'+' if len(apps) == 60 else ''}")
+            self._section("Programs", apps, f"{len(apps)}")
         else:
             from plundergear.calm_art import good_row
             self.results_box.pack_start(good_row(f"Nothing called “{q}” in the sources you picked." if
                                                  sources.hidden() else f"Nothing called “{q}” in Arch or Flathub.",
                                                  "compass"), False, False, 0)
+            near = self.index.suggest(q)
+            if near:
+                b = Gtk.Button(label=f"Did you mean {near}?")
+                b.get_style_context().add_class("chip")
+                b.set_halign(Gtk.Align.START)
+                b.connect("clicked", lambda *_: self.search.set_text(near))
+                self.results_box.pack_start(b, False, False, 0)
         # AUR part
         known = {s.name for e in apps for s in e.sources if s.kind == "aur"}
-        aur = [s for s in self.aur_results if s.name not in known][:30]
+        aur = [s for s in self.aur_results if s.name not in known]
         aur_entries = []
         for s in aur:
             e = self._aur_entry(s)
             if e not in apps and e not in aur_entries:   # an AUR name of a program already shown above
                 aur_entries.append(e)
         if aur_entries:
-            self._section("From the AUR", aur_entries, "community-made packages")
+            self._section("From the AUR", aur_entries, "community-made packages", first=12)
+        elif getattr(self, "_aur_trouble", "") and "aur" not in sources.hidden():
+            self.results_box.pack_start(_label(self._aur_trouble, "card-note", wrap=True), False, False, 0)
         elif not self.aur_results and len(q) >= 3 and "aur" not in sources.hidden() and not getattr(self, "_aur_answered", False):
             self._aur_wait = Gtk.Box(spacing=10)
             sp = Gtk.Spinner()
@@ -1578,9 +1667,9 @@ class CargoPage:
             self._aur_wait.pack_start(_soft_note("Searching the AUR (community-made packages)…"), True, True, 0)
             self.results_box.pack_start(self._aur_wait, False, False, 0)
         # all packages
-        pk = [e for e in self.index.search(q, all_packages=True, limit=400) if not e.is_app][:40]
+        pk = [e for e in self.index.search(q, all_packages=True, limit=20000) if not e.is_app]
         if pk:
-            self._section("Other packages", pk, "libraries, tools and parts of programs")
+            self._section("Other packages", pk, "libraries, tools and parts of programs", first=12)
         self.results_box.show_all()
         self.stack.set_visible_child_name("results")
 
@@ -1594,7 +1683,9 @@ class CargoPage:
             hits = [e for e in self.index.installed_entries() if ql and (ql in e.name.lower()
                     or any(ql in x.name.lower() for x in e.sources))][:1]
         else:
-            hits = self.index.search(q, limit=1) if q else []
+            hits = (self.index.search(q, limit=1) or self.index.search(q, all_packages=True, limit=1)) if q else []
+            if q and not hits and self._last_query == q:
+                hits = [self._aur_entry(x) for x in self.aur_results[:1]]
         if hits:
             self.show_detail(hits[0])
 
@@ -1641,20 +1732,23 @@ class CargoPage:
         self._aur_timer = 0
 
         def work():
+            trouble = ""
             try:
                 res = aur_search(q)
-            except Exception:  # offline / AUR down - just no AUR part
-                res = []
-            GLib.idle_add(self._aur_done, q, sid, res)
+            except cargo_index.TooMany:
+                res, trouble = [], "The AUR has too many packages for this - type a longer word to search it too."
+            except Exception:                            # offline / AUR down
+                res, trouble = [], "The AUR didn't answer, so its programs aren't listed here."
+            GLib.idle_add(self._aur_done, q, sid, res, trouble)
 
         threading.Thread(target=work, daemon=True).start()
         return False
 
-    def _aur_done(self, q, sid, res):
+    def _aur_done(self, q, sid, res, trouble=""):
         if sid != self._search_id or self.search.get_text().strip() != q:
             return False
         self._busy(False)
-        self._aur_answered = True
+        self._aur_answered, self._aur_trouble = True, trouble
         self.aur_results = res
         if self.stack.get_visible_child_name() == "results":
             self._show_results(q)
@@ -1922,14 +2016,30 @@ class CargoPage:
         e = next((x for x in self.index.entries if x.pick and x.pick.id == pick_id), None)
         return (e, e.best_source()) if e else (None, None)
 
-    def _request_install(self, e: Entry, src: Optional[SourceRef], picked: bool = False):
+    def _wait_cursor(self, on: bool):
+        win = self._parent()
+        if win is not None and win.get_window() is not None:
+            win.get_window().set_cursor(Gdk.Cursor.new_from_name(win.get_display(), "progress") if on else None)
+
+    def _request_install(self, e: Entry, src: Optional[SourceRef], picked: bool = False, asked: bool = False):
         if src is None:
             return
-        if src.kind == "aur" and not picked:
+        if src.kind == "aur" and not picked and not asked:
             # 0. user 11-30: the AUR often has the program several ways (foo, foo-bin, foo-git ...) - pick one
+            asking = self.__dict__.setdefault("_asking", set())
+            if e.key in asking:                  # the button was pressed again while the AUR is being asked
+                return
+            asking.add(e.key)
+            self._wait_cursor(True)
+
             def work():
                 vs = cargo_index.aur_variants(src.name)
-                GLib.idle_add(self._aur_variant_pick, e, src, vs)
+
+                def then():
+                    asking.discard(e.key)
+                    self._wait_cursor(False)
+                    return self._aur_variant_pick(e, src, vs)
+                GLib.idle_add(then)
             threading.Thread(target=work, daemon=True).start()
             return
         if src.kind == "aur":
@@ -1969,7 +2079,8 @@ class CargoPage:
     def _aur_variant_pick(self, e: Entry, src: SourceRef, vs: List[SourceRef]):
         """The AUR's packages of this program as a list, the recommended one ticked; only one -> no window."""
         if len(vs) < 2:
-            self._request_install(e, vs[0] if vs else src, picked=bool(vs))
+            # no answer: asked=True, or it would ask again and again without an end (99 times a second, 01-01)
+            self._request_install(e, vs[0] if vs else src, picked=bool(vs), asked=True)
             return False
         base = cargo_index.aur_base(src.name)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2033,7 +2144,20 @@ class CargoPage:
 
     def _ask_remove(self, e: Entry, src: SourceRef):
         # what it brought along and nothing else needs (pacman -Rs would take those too) - offered, not ticked
-        extra = _brought_along(src)
+        if getattr(self, "_rm_asking", False):
+            return
+        self._rm_asking = True
+        self._wait_cursor(True)
+
+        def work():                              # pacman can take seconds on a busy computer
+            try:
+                extra = _brought_along(src)
+            finally:
+                self._rm_asking = False
+            GLib.idle_add(lambda: (self._wait_cursor(False), self._ask_remove_one(e, src, extra), False)[2])
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ask_remove_one(self, e: Entry, src: SourceRef, extra: list):
         box = None
         text = _brought_text(src, extra)
         if text:
@@ -2043,7 +2167,8 @@ class CargoPage:
             if extra:
                 box.set_tooltip_text(", ".join(n for n, _b in extra[:40]) + (" …" if len(extra) > 40 else ""))
         ok, _ = dialogs.ask(self._parent(), entry_icon(e, 72), f"Remove {e.name}?",
-                            "Your own files and settings stay.", ok="Remove", danger=True, field=box)
+                            _remove_warning([src]) or "Your own files and settings stay.", ok="Remove", danger=True,
+                            field=box)
         if not ok:
             return
         job = Job("remove", e, src)

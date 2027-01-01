@@ -23,7 +23,7 @@ from plundergear.holds_page import Form, _entry, _label  # noqa: E402
 
 LOCKS = {"system": "Part of the system, always on.",
          "multilib": "Needed: 32-bit programs from here are installed.",
-         "kernel": "Needed: your CachyOS kernel comes from here.",
+         "kernel": "Needed: your kernel comes from here.",
          "cpu": "Needed: the packages for your processor come from CachyOS."}
 
 

@@ -22,15 +22,21 @@ DB_LCK = "/var/lib/pacman/db.lck"
 CONFLICT_BACKUP = "/var/lib/plundergear/conflict-backup"
 CACHYOS_KEY = "F3B607488DB35A47"
 CACHYOS_MIRRORLIST = "/etc/pacman.d/cachyos-mirrorlist"
+MAINLINE = "linux-mainline"
+# its ready-made build: the repository of miffe, who maintains linux-mainline in the AUR (Arch wiki: Unofficial user
+# repositories); the packages are signed with this key
+MIFFE_KEY = "4A3417224EBB68E0C1F7FE7D18377D81313F5ABD"
+MIFFE_REPO = ("\n\n# PlunderGear: miffe (for the mainline kernel) - last, so Arch's own packages stay first\n"
+              "[miffe]\nServer = https://arch.miffe.org/$arch/\n")
 XANMOD = "linux-xanmod-linux-bin-x64v3"            # XanMod's own ready-made build (AUR, x86-64-v3 CPUs only)
 XANMOD_LTS = "linux-xanmod-lts-linux-bin-x64v3"
 # kernels from the AUR: built by the user (yay / paru / makepkg), only the boot menu is done here; -> headers package
 AUR_KERNELS = {XANMOD: "linux-xanmod-linux-headers-bin-x64v3", XANMOD_LTS: "linux-xanmod-lts-linux-headers-bin-x64v3"}
 KERNELS = ("linux", "linux-lts", "linux-zen", "linux-cachyos", "linux-cachyos-lts", "linux-cachyos-deckify",
-           XANMOD, XANMOD_LTS)
-# user 12-01: only these are offered to install (Arch, Arch Zen, CachyOS + the two LTS spares); the rest above
+           MAINLINE, XANMOD, XANMOD_LTS)
+# user 12-01: only these are offered to install (Arch, Arch Zen, CachyOS + the two LTS spares; 01-01: mainline); the rest above
 # are still recognised when they are already in (shown, kept up to date, removable), never offered
-OFFERED = ("linux", "linux-lts", "linux-zen", "linux-cachyos", "linux-cachyos-lts")
+OFFERED = ("linux", "linux-lts", "linux-zen", "linux-cachyos", "linux-cachyos-lts", MAINLINE)
 
 
 def headers_of(name: str) -> str:
@@ -136,6 +142,7 @@ def running_kernel() -> str:
     except OSError:
         rel = os.uname().release
         return ("linux-cachyos-lts" if rel.endswith("-cachyos-lts") else "linux-cachyos" if "cachyos" in rel
+                else MAINLINE if rel.endswith("-mainline")
                 else "linux-lts" if rel.endswith("-lts") else "linux-zen" if rel.endswith("-zen") else "linux")
 VERSION_RE = r"\d[0-9A-Za-z.+_~]*-\d+(\.\d+)?"
 HOLD_STATE = "/var/lib/plundergear/kernel-hold.json"
@@ -188,6 +195,29 @@ def net_failed_units() -> list:
             out.append(unit)
     return out
 
+
+
+# an orphan by pacman's book, but the computer may not start or get online without it: never offered, never removed
+NEVER_ORPHAN = re.compile(r"(linux-firmware.*|(intel|amd)-ucode|grub|limine.*|refind|efibootmgr|mkinitcpio|dracut|booster|"
+                          r"base|sudo|networkmanager|iwd|wpa_supplicant|cryptsetup|lvm2|mdadm|btrfs-progs|.*-keyring|"
+                          r"nvidia(-open)?(-lts|-dkms)?|nvidia-utils|broadcom-wl(-dkms)?)")
+
+
+def kernels_here() -> set:
+    out = set()
+    for f in glob.glob("/usr/lib/modules/*/pkgbase"):
+        try:
+            out.add(open(f).read().strip())
+        except OSError:
+            continue
+    return out
+
+
+def removable(orphans: list) -> list:
+    """The orphans that may go: no kernel, nothing that belongs to one, nothing the computer starts with."""
+    kernels = kernels_here()
+    return [n for n in orphans if not NEVER_ORPHAN.fullmatch(n) and
+            re.sub(r"-(headers|nvidia(-open)?|docs)$", "", n) not in kernels]
 
 
 class _AtomicFile:
@@ -274,17 +304,19 @@ def rebuild_initramfs() -> int:
     return 1
 
 
-def regen_boot():
+def regen_boot() -> int:
+    """The boot menu written again; 0 = it went well."""
     bl = bootloader()
     if bl == "grub":
-        run(["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])
-    elif bl == "limine":
+        return run(["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]).returncode
+    if bl == "limine":
         if os.path.exists("/usr/bin/limine-update"):            # CachyOS: limine-entry-tool / mkinitcpio hook
-            run(["limine-update"])
+            return run(["limine-update"]).returncode
     elif os.path.exists("/usr/bin/reinstall-kernels"):         # EndeavourOS with systemd-boot
-        run(["reinstall-kernels"])
+        return run(["reinstall-kernels"]).returncode
     elif bl == "systemd-boot":
         sdboot_entries()
+    return 0
 
 
 def _sdboot_dir() -> str:
@@ -412,12 +444,20 @@ def fix(fid: str) -> int:
         return rc or run(["pacman", "-Su", "--noconfirm"]).returncode
     if fid == "keyring-reset":
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        if os.path.isdir("/etc/pacman.d/gnupg"):
-            shutil.move("/etc/pacman.d/gnupg", f"/etc/pacman.d/gnupg.plundergear-{stamp}")
+        home, old = "/etc/pacman.d/gnupg", f"/etc/pacman.d/gnupg.plundergear-{stamp}"
+        if os.path.isdir(home):
+            shutil.move(home, old)
             say(f"the old keyring is kept as /etc/pacman.d/gnupg.plundergear-{stamp}")
-        run(["pacman-key", "--init"], check=True)
         rings = [os.path.basename(f)[:-4] for f in glob.glob("/usr/share/pacman/keyrings/*.gpg")]
-        run(["pacman-key", "--populate"] + sorted(set(rings)), check=True)
+        try:
+            run(["pacman-key", "--init"], check=True)
+            run(["pacman-key", "--populate"] + sorted(set(rings)), check=True)
+        except RuntimeError:                         # half a key store is worse than the old one: that comes back
+            if os.path.isdir(old):
+                shutil.rmtree(home, ignore_errors=True)
+                shutil.move(old, home)
+                say("the new key store could not be made - the old one is back")
+            raise
         if os.path.exists(CACHYOS_MIRRORLIST):
             run(["pacman-key", "--recv-keys", CACHYOS_KEY, "--keyserver", "hkps://keyserver.ubuntu.com"])
             run(["pacman-key", "--lsign-key", CACHYOS_KEY])
@@ -442,6 +482,13 @@ def fix(fid: str) -> int:
     if fid == "update-conflicts":
         return update_conflicts()
     if fid == "finish-update":
+        # the update that stopped left its lock: nothing below would run
+        if os.path.exists(DB_LCK):
+            if pacman_running():
+                say("pacman is running right now - wait until it finishes")
+                return 1
+            os.unlink(DB_LCK)
+            say("removed the stuck lock")
         # an update stopped half-way: every package whose files are missing is put back, then the update ends
         p = subprocess.run(["pacman", "-Qkq"], env=ENV, capture_output=True, text=True)
         broken = sorted({l.split()[0] for l in p.stdout.splitlines() if l.strip()})
@@ -454,23 +501,23 @@ def fix(fid: str) -> int:
             say("packages with missing files: " + " ".join(broken[:40]))
             run(["pacman", "-S", "--noconfirm"] + broken)
         rc = run(["pacman", "-Syu", "--noconfirm"]).returncode
-        rebuild_initramfs()
-        regen_boot()
-        return rc
+        rc2 = rebuild_initramfs()
+        return rc or rc2 or regen_boot()
     if fid == "initramfs":
         if not os.path.ismount("/boot") and _boot_should_be_mounted():
             run(["mount", "/boot"])
         rc = rebuild_initramfs()
-        regen_boot()
-        return rc
+        return regen_boot() or rc
     if fid == "bootmenu":
-        regen_boot()
-        return 0
+        return regen_boot()
     if fid == "own-old":
         return own_refresh()
     if fid == "clock":
-        run(["timedatectl", "set-ntp", "true"])
-        return run(["systemctl", "restart", "systemd-timesyncd.service"]).returncode
+        rc = run(["timedatectl", "set-ntp", "true"]).returncode
+        # chrony / ntpd may be the one that keeps the time here: only timesyncd itself is started again
+        if subprocess.run(["systemctl", "is-enabled", "-q", "systemd-timesyncd.service"], env=ENV).returncode == 0:
+            rc = run(["systemctl", "restart", "systemd-timesyncd.service"]).returncode or rc
+        return rc
     if fid == "flatpak":
         if not shutil.which("flatpak"):
             say("Flatpak isn't installed")
@@ -496,7 +543,7 @@ def fix(fid: str) -> int:
         return run(["systemctl", "start", "--no-block"] + units).returncode
     if fid == "orphans":
         p = subprocess.run(["pacman", "-Qdtq"], env=ENV, capture_output=True, text=True)
-        orphans = p.stdout.split()
+        orphans = removable(p.stdout.split())
         if not orphans:
             say("nothing left over")
             return 0
@@ -571,6 +618,47 @@ def add_cachyos_repo():
                                              f"[cachyos]\nInclude = {CACHYOS_MIRRORLIST}\n")
         with _AtomicFile(PACMAN_CONF) as f:
             f.write(t)
+
+
+def miffe_repo_on() -> bool:
+    try:
+        return bool(re.search(r"^\[miffe\]", open(PACMAN_CONF).read(), re.M))
+    except OSError:
+        return False
+
+
+def add_miffe_repo():
+    """The mainline kernel's package source, at the END of pacman.conf. It goes out again if it doesn't answer
+    (a dead source would stop every update)."""
+    if miffe_repo_on():
+        return
+    run(["pacman-key", "--recv-keys", MIFFE_KEY, "--keyserver", "hkps://keyserver.ubuntu.com"], check=True)
+    run(["pacman-key", "--lsign-key", MIFFE_KEY], check=True)
+    bak = PACMAN_CONF + ".plundergear-bak"
+    if not os.path.exists(bak):
+        shutil.copy2(PACMAN_CONF, bak)
+    text = open(PACMAN_CONF).read().rstrip("\n")
+    with _AtomicFile(PACMAN_CONF) as f:
+        f.write(text + MIFFE_REPO)
+    try:
+        run(["pacman", "-Sy"], check=True)
+    except Exception:
+        drop_miffe_repo()
+        raise
+
+
+def drop_miffe_repo():
+    """The mainline kernel is gone: its package source too - only as PlunderGear wrote it, a user's own [miffe]
+    (or one with lines added) stays."""
+    text = open(PACMAN_CONF).read()
+    if MIFFE_REPO not in text + "\n":
+        return
+    with _AtomicFile(PACMAN_CONF) as f:
+        f.write((text + "\n").replace(MIFFE_REPO, "\n").rstrip("\n") + "\n")
+    for f in glob.glob("/var/lib/pacman/sync/miffe.*"):
+        _unlink_quiet(f)
+    run(["pacman-key", "--delete", MIFFE_KEY])
+    say("the mainline kernel's package source is out again")
 
 
 CACHYOS_KEEP = "/var/lib/plundergear/cachyos-keep.json"     # {CachyOS package: [the user's package it would replace]}
@@ -972,8 +1060,13 @@ def kernel(step: str, name: str, ver: str = "", keep: bool = False) -> int:
             return 2
         if is_cachyos_kernel(name):
             add_cachyos_repo()
-        pk = [name, headers_of(name)] + nvidia_modules(name)
+        pk = [name, headers_of(name)] + nvidia_modules(name)     # before a source goes in: it may say no
+        if name == MAINLINE:
+            add_miffe_repo()
         rc = run(["pacman", "-Syu", "--noconfirm", "--needed"] + pk, tail=40).returncode
+        if name == MAINLINE and rc != 0 and \
+                subprocess.run(["pacman", "-Q", name], env=ENV, capture_output=True).returncode != 0:
+            drop_miffe_repo()
         regen_boot()
         return rc
     if step == "remove":
@@ -990,6 +1083,8 @@ def kernel(step: str, name: str, ver: str = "", keep: bool = False) -> int:
         rc = run(["pacman", "-Rns", "--noconfirm", name] + extra).returncode
         if rc == 0 and held(name):
             hold(name, False)
+        if rc == 0 and name == MAINLINE:
+            drop_miffe_repo()
         if rc == 0 and default_kernel() == name:
             set_default(others[0])
         regen_boot()

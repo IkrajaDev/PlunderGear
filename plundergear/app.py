@@ -430,17 +430,15 @@ class MainWindow(Gtk.ApplicationWindow):
         outer.pack_start(side, False, False, 0)
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         right.pack_start(self._top_bar(), False, False, 0)
-        # one "Back to top" pill for every page that scrolls (shown once a page is scrolled down)
+        # one "Back to top" button (round, only an arrow - user 01-01) for every page that scrolls (shown once a page is scrolled down)
         over = Gtk.Overlay()
         over.add(self.stack)
         self.top_btn = Gtk.Button()
-        tb = Gtk.Box(spacing=8)
         up = Gtk.Image.new_from_icon_name("go-up-symbolic", Gtk.IconSize.BUTTON)
-        tb.pack_start(up, False, False, 0)
-        tb.pack_start(Gtk.Label(label="Back to top"), False, False, 0)
-        tb.show_all()                   # the button itself is no_show_all: its insides must be shown here
-        self.top_btn.add(tb)
-        self.top_btn.get_style_context().add_class("top-pill")
+        up.show()                       # the button itself is no_show_all: its inside must be shown here
+        self.top_btn.add(up)
+        self.top_btn.set_tooltip_text("Back to top")
+        self.top_btn.get_style_context().add_class("back-to-top")
         self.top_btn.set_focus_on_click(False)
         self.top_btn.set_halign(Gtk.Align.END)
         self.top_btn.set_valign(Gtk.Align.END)
@@ -478,6 +476,7 @@ class MainWindow(Gtk.ApplicationWindow):
             GLib.timeout_add_seconds(1, lambda: (self.app_update_check(), False)[1])
             def later():
                 self.proton_check()                                        # after the start's rush
+                self._tweaks_look()
                 # a fresh look whenever the window comes to the front - opened from the tray, or raised by a second
                 # start while it was open behind others (user 12-29: "map" alone missed that, and a new version
                 # that came out in the half hour after the last look)
@@ -485,7 +484,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.connect("map", lambda *_: self.looks_due(_su.CHECK_OPENED, 30 * 60))
                 return False
             GLib.timeout_add_seconds(20, later)
-            GLib.timeout_add_seconds(600, lambda: (self.looks_due(_su.CHECK_EVERY), True)[1])
+            GLib.timeout_add_seconds(600, lambda: (self.looks_due(_su.CHECK_EVERY), self._tweaks_look())[1])
         # nothing focused at start: the search box keeps its "Search (Ctrl+F)" hint until it is wanted
         self.connect("map", lambda *_: GLib.idle_add(lambda: (self.set_focus(None), False)[1]))
         if os.environ.get("PLUNDERGEAR_LATER"):         # dev aid: PLUNDERGEAR_LATER=<section>:<secs> opens it later
@@ -553,6 +552,16 @@ class MainWindow(Gtk.ApplicationWindow):
             if again:
                 GLib.timeout_add_seconds(120, lambda: (self.app_update_check(tries - 1), False)[1])
         threading.Thread(target=work, daemon=True).start()
+
+    def _tweaks_look(self) -> bool:
+        """Every 6 hours (wall clock: a laptop sleeps): are the tweaks still as the user set them?"""
+        import time as _time
+        if _time.time() - getattr(self, "_tw_looked", 0) > 6 * 3600:
+            self._tw_looked = _time.time()
+            rig = getattr(self, "rigging", None)
+            if rig is not None and hasattr(rig, "tweaks_watch"):
+                rig.tweaks_watch()
+        return True
 
     def proton_check(self):
         """A newer Proton-GE / Proton-CachyOS on GitHub, looked at in the background - only for the families we

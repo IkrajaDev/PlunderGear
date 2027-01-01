@@ -5,10 +5,14 @@
 databases, never touches the system's), AUR packages (yay / paru -Qua) and Flathub apps.
 Cargo only SHOWS them; installing updates is Dry dock's job."""
 
+import contextlib
+import fcntl
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 from typing import Dict, Tuple
 
 from plundergear.installer import aur_helper
@@ -21,13 +25,59 @@ def _run(cmd, timeout=120) -> str:
     return _run_rc(cmd, timeout)[1]
 
 
-def _run_rc(cmd, timeout=120) -> Tuple[int, str]:
+def _run_rc(cmd, timeout=120, env=None) -> Tuple[int, str]:
+    rc, out, _err = _run_all(cmd, timeout, env)
+    return rc, out
+
+
+def _run_all(cmd, timeout=120, env=None) -> Tuple[int, str, str]:
+    """A command that hangs is ended with everything it started: checkupdates' pacman kept the pipe open, so the
+    look never came back."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           env={**os.environ, "LC_ALL": "C.UTF-8"})
-        return p.returncode, p.stdout
-    except (OSError, subprocess.SubprocessError):
-        return -1, ""
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             errors="replace", start_new_session=True,
+                             env={**os.environ, "LC_ALL": "C.UTF-8", **(env or {})})
+    except OSError:
+        return -1, "", ""
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out, err
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.communicate()
+        return -1, "", ""
+
+
+CHECK_DB = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "plundergear", "checkupdates")
+
+
+@contextlib.contextmanager
+def _one_look():
+    """One look at a time, the window's and the panel button's too: two checkupdates at once lock each other out, and
+    the second one said "no internet?" (01-01). The package lists are our own copy, kept between looks."""
+    f = None
+    try:
+        os.makedirs(CHECK_DB, exist_ok=True)
+        f = open(CHECK_DB + ".lock", "w")      # beside the lists it guards: every session of the user sees it
+        for _i in range(300):                            # a look takes seconds; never waits for ever
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # it is our turn and our own folder: a lock file in it was left by a look that was killed
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(CHECK_DB, "db.lck"))
+                break
+            except BlockingIOError:
+                time.sleep(1)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if f is not None:
+            f.close()
 
 
 # what could not be asked at the last check: {"pacman" / "flatpak": why} - an empty answer then is NOT
@@ -39,6 +89,8 @@ def failed() -> str:
     """'' when every source answered, else a sentence for the user."""
     if "pacman" in ERRORS:
         return "The package servers could not be reached - no internet? Updates were not checked."
+    if "aur" in ERRORS:
+        return "The AUR could not be reached - updates of AUR programs were not checked."
     if "flatpak" in ERRORS:
         return "Flathub could not be reached - Flatpak updates were not checked."
     return ""
@@ -66,15 +118,27 @@ def owner(name: str) -> str:
 
 def check() -> Dict[Key, Tuple[str, str]]:
     """{(kind, name): (old version, new version)} - slow (network), run it in a thread."""
+    with _one_look():
+        return _check()
+
+
+def kept(found: dict, before: dict) -> dict:
+    """A source that could not be asked: what was known from it stays listed (it didn't go anywhere)."""
+    return {**{k: v for k, v in before.items() if k[0] in ERRORS}, **found}
+
+
+def _check() -> Dict[Key, Tuple[str, str]]:
     out: Dict[Key, Tuple[str, str]] = {}
     ERRORS.clear()
+    if os.environ.get("PLUNDERGEAR_FAKE_UPDATES", "").isdigit() and int(os.environ["PLUNDERGEAR_FAKE_UPDATES"]) > 1:
+        return {("pacman", f"package-{i:04}"): (f"1.{i}-1", f"1.{i}-2") for i in range(int(os.environ["PLUNDERGEAR_FAKE_UPDATES"]))}
     if os.environ.get("PLUNDERGEAR_FAKE_UPDATES"):      # dev aid: something to update on an up-to-date system
         return {("pacman", "archlinux-keyring"): ("20261120-1", "20261204-1"), ("pacman", "linux"): ("7.3.7.arch1-1", "7.3.8.arch1-1"),
                 ("pacman", "mesa"): ("1:26.3.1-3", "1:26.3.2-1"), ("pacman", "plasma-workspace"): ("6.8.4-1", "6.8.5-1"),
                 ("aur", "heroic-games-launcher-bin"): ("2.22.4-1", "2.22.5-1"),
                 ("flatpak", "com.rustdesk.RustDesk"): ("1.4.2", "1.4.3")}
     if shutil.which("checkupdates"):
-        rc, text = _run_rc(["checkupdates"])
+        rc, text = _run_rc(["checkupdates"], env={"CHECKUPDATES_DB": CHECK_DB})
         if rc not in (0, 2):                     # 0 = some, 2 = none, anything else: the servers didn't answer
             ERRORS["pacman"] = rc
         for line in text.splitlines():
@@ -85,9 +149,14 @@ def check() -> Dict[Key, Tuple[str, str]]:
             _read_owners()
     helper = aur_helper()
     if helper:
-        for line in _run([helper, "-Qua"]).splitlines():
-            m = _ARROW.match(re.sub(r"\x1b\[[0-9;]*m", "", line))
-            if m:
+        rc, text, err = _run_all([helper, "-Qua"])
+        # 1 = nothing to update, but also no answer: then it says so on stderr
+        if rc < 0 or (rc and re.search(r"(?i)\b(error|failed|failure)\b", err)):
+            ERRORS["aur"] = rc
+        for line in text.splitlines():
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            m = _ARROW.match(line)
+            if m and not line.rstrip().endswith("[ignored]"):        # held back on purpose (IgnorePkg)
                 out[("aur", m.group(1))] = (m.group(2), m.group(3))
     if helper or shutil.which("makepkg"):
         # the user's own AUR builds that CachyOS's repository has under the same name (kept, IgnorePkg): the

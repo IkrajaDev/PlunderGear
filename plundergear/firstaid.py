@@ -128,14 +128,15 @@ def check() -> List[Problem]:
                            f"Built for an older Python, they may not start: {', '.join(old_py[:6])}"
                            + (" …" if len(old_py) > 6 else ""),
                            "Builds them again for your Python (as you, with yay or paru).", "user:aur-python"))
-    orph = _run(["pacman", "-Qdtq"]).split()
+    orph = FR.removable(_run(["pacman", "-Qdtq"]).split())
     if orph:
         out.append(Problem("orphans", f"{len(orph)} left-over package{'s' if len(orph) > 1 else ''}",
                            "Left from something you removed - nothing needs them.",
                            "Removes: " + ", ".join(orph[:12]) + (" …" if len(orph) > 12 else ""), "orphans",
                            "Remove", "info"))
     FR.forget_gone_user_units()
-    failed = [p[0] for p in FR.failed_list()] + [p[0] for p in FR.failed_list(user=True)]   # removed ones left out
+    from plundergear import drydock
+    failed = [u.name for u in drydock.failed_units()]        # the same ones the Services tab lists
     net = [u for u in FR.net_failed_units() if u in failed] if failed else []
     if net:
         failed = [u for u in failed if u not in net]
@@ -153,6 +154,14 @@ def check() -> List[Problem]:
                            ", ".join(t for _i, t in old_tw) + ".",
                            "Writes them again correctly - nothing else changes.",
                            "tweaks-refresh", "Update them"))
+    from plundergear import tweaks
+    old_ids = [i for i, _t in old_tw]
+    moved = [t for t, _w in tweaks.drifted(tweaks.all_tweaks()) if t.id not in old_ids]
+    n = len(moved)
+    if moved:
+        out.append(Problem("tweaks-moved", f"{n} tweaks are no longer as you set them" if n > 1 else
+                           "1 tweak is no longer as you set it",
+                           ", ".join(t.title for t in moved), "", "goto:rigging:tweaks", "Open Tweaks"))
     from plundergear import drives_root, grub
     if grub.menu_script_old():
         snaps = os.path.exists("/etc/grub.d/41_snapshots-btrfs")
@@ -175,7 +184,6 @@ def check() -> List[Problem]:
     # a mirror list with no server on (all commented out - e.g. an old copy brought back): pacman can't download
     # anything from those repos, updates and installs stop with "no servers configured for repository"
     try:
-        from plundergear import drydock
         empty = [m.name for m in drydock.mirror_lists(all_lists=True) if not m.servers]
     except Exception:                                # noqa: BLE001 - a check must never stop First aid
         empty = []
@@ -189,7 +197,7 @@ def check() -> List[Problem]:
         out.append(wp)
     try:
         st = shutil.disk_usage("/")
-        if st.used / st.total > 0.9:
+        if drydock.DiskUse("/", st.total, st.used, st.free).tight:
             out.append(Problem("disk", f"The system drive is {int(st.used * 100 / st.total)}% full",
                                "Updates fail when it is full.", "", "goto:drydock:clean", "Clean up"))
     except OSError:
@@ -237,6 +245,7 @@ class Kernel:
     eol: bool = False            # installed, but no repository has it any more: no more updates (Manjaro drops
     #                              a series a while after its upstream end)
     group: str = ""              # KERNEL_GROUPS key
+    newest: str = ""             # mainline: what its package source has now ("" = no answer)
     aur: bool = False            # built from the AUR (XanMod): no older versions to pick
 
 
@@ -258,8 +267,34 @@ def _vkey(v: str):
             int(m.group(3) or 0))
 
 
-def kernel_versions(name: str) -> List[KVersion]:
-    """What can be installed: the repository's newest, the package cache, the archive - newest first."""
+ARCHIVE_SEEN = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "plundergear",
+                            "kernel-archive.json")          # {kernel: [versions]} - the archive's last answer
+
+
+def _archive_seen() -> dict:
+    try:
+        st = json.load(open(ARCHIVE_SEEN))
+        return {k: [v for v in vs if isinstance(v, str) and re.fullmatch(FR.VERSION_RE, v)]
+                for k, vs in st.items() if isinstance(vs, list)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _archive_keep(name: str, versions: List[str]):
+    st = dict(_archive_seen(), **{name: versions})
+    try:
+        os.makedirs(os.path.dirname(ARCHIVE_SEEN), exist_ok=True)
+        tmp = f"{ARCHIVE_SEEN}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, ARCHIVE_SEEN)
+    except OSError:
+        pass
+
+
+def kernel_versions(name: str, online: bool = True) -> List[KVersion]:
+    """What can be installed: the repository's newest, the package cache, the archive - newest first.
+    online=False: the archive as it answered last time, without asking (the window opens with this at once)."""
     import urllib.request
     pat = re.compile(rf"^{re.escape(name)}-({FR.VERSION_RE})-x86_64\.pkg\.tar\.zst$")
     found = {}
@@ -273,16 +308,20 @@ def kernel_versions(name: str) -> List[KVersion]:
            f"https://archive.archlinux.org/packages/l/{name}/" if not FR.is_cachyos_kernel(name)
            else "https://archive.cachyos.org/archive/cachyos/")
     try:
-        if not url:
-            raise OSError("no archive")
+        if not url or not online:
+            raise OSError
         # CachyOS's archive refuses Python's default client name
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PlunderGear"}),
                                     timeout=30) as r:
             html = r.read().decode("utf-8", "replace")
-        for v in set(re.findall(rf'href="{re.escape(name)}-({FR.VERSION_RE})-x86_64\.pkg\.tar\.zst"', html)):
-            found.setdefault(v[0] if isinstance(v, tuple) else v, KVersion(v[0] if isinstance(v, tuple) else v))
+        seen = sorted({v[0] for v in re.findall(rf'href="{re.escape(name)}-({FR.VERSION_RE})-x86_64\.pkg\.tar\.zst"',
+                                                html)})
+        if seen:
+            _archive_keep(name, seen)
     except OSError:
-        pass
+        seen = _archive_seen().get(name, []) if url else []
+    for v in seen:
+        found.setdefault(v, KVersion(v))
     newest = _run(["pacman", "-Si", name])
     m = re.search(r"^Version\s*:\s*(\S+)", newest, re.M)
     if m:
@@ -328,6 +367,8 @@ KERNEL_TEXT = {
     "linux-cachyos-lts": ("CachyOS LTS kernel", "CachyOS's tuning on the long-term kernel. From CachyOS's repository."),
     "linux-cachyos-deckify": ("CachyOS handheld kernel", ("CachyOS's kernel for handhelds (Steam Deck, ROG Ally, "
                                                           "Legion Go...). From CachyOS's repository.")),
+    FR.MAINLINE: ("Mainline kernel", ("The newest from Linus Torvalds, weeks before Arch has it. Ready-made, from "
+                                      "miffe's repository.")),
     FR.XANMOD: ("XanMod kernel", "Tuned for games and low latency. XanMod's ready-made build, from the AUR."),
     FR.XANMOD_LTS: ("XanMod LTS kernel", "XanMod's tuning on the long-term kernel. Ready-made, from the AUR."),
 }
@@ -337,10 +378,11 @@ KERNEL_GROUPS = [
     ("standard", "Standard", "Arch's own kernel - the safe choice."),
     ("games", "Tuned for games", "A snappier desktop and smoother games. Your other kernels stay."),
     ("lts", "Long-term (LTS)", "They change rarely - a good spare when a new kernel misbehaves."),
+    ("mainline", "Newest (mainline)", "For trying what comes next."),
     ("manjaro", "Manjaro's kernels", "Manjaro keeps several kernel series side by side."),
 ]
 KERNEL_GROUP = {"linux": "standard", "linux-lts": "lts", "linux-zen": "games", "linux-cachyos": "games",
-                "linux-cachyos-lts": "lts", FR.XANMOD: "games", FR.XANMOD_LTS: "lts",
+                "linux-cachyos-lts": "lts", FR.MAINLINE: "mainline", FR.XANMOD: "games", FR.XANMOD_LTS: "lts",
                 "linux-cachyos-deckify": "device"}
 
 
@@ -468,8 +510,93 @@ def kept_aur_outdated() -> dict:
     return out
 
 
+_mainline = {"at": 0.0, "v": ""}
+
+
+def mainline_version() -> str:
+    """The mainline kernel's version in its package source ("" = no answer). Asked at most once an hour (no answer:
+    again after 5 minutes); works before the source is in pacman.conf."""
+    import io
+    import tarfile
+    import urllib.request
+    if _mainline["at"] and time.monotonic() - _mainline["at"] < (3600 if _mainline["v"] else 300):
+        return _mainline["v"]
+    v = ""
+    try:
+        req = urllib.request.Request("https://arch.miffe.org/x86_64/miffe.db", headers={"User-Agent": "PlunderGear"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            data = r.read(4 << 20)
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            for n in t.getnames():
+                m = re.fullmatch(rf"{FR.MAINLINE}-({FR.VERSION_RE})(/desc)?", n)
+                if m:
+                    v = m.group(1)
+    except (OSError, ValueError, EOFError, tarfile.TarError):
+        pass
+    _mainline.update(at=time.monotonic(), v=v)
+    return v
+
+
+@dataclass
+class KernelBug:
+    title: str                   # the kernel developers' own words (English)
+    link: str
+    reported: float              # time of the first report
+    fix: bool                    # a patch for it was posted
+
+
+REGZBOT = "https://linux-regtracking.leemhuis.info/regzbot/mainline/"     # the kernel's own regression list
+_bugs = {"at": 0.0, "list": None}
+
+
+def parse_regzbot(page: str) -> List[KernelBug]:
+    """The open problems that are new in the mainline kernel (the list's current + previous cycle), the one with the
+    latest news first. Older ones are in Arch's kernel too - left out, like kernel builds that fail."""
+    import html
+    out, seen, wanted = [], set(), False
+    for m in re.finditer(r'<hr><strong>(.*?)</strong>|<details id="regression-details"[^>]*>(.*?)</summary>', page, re.S):
+        if m.group(1) is not None:
+            wanted = m.group(1).startswith(("current cycle", "previous cycle"))
+            continue
+        b = m.group(2)
+        t = re.search(r"<strong><i>(.*?)</i></strong>", b, re.S)
+        link = re.search(r'</strong>\s*by <a href="(https://[^"\s]+)"', b)
+        times = [int(x) / 1000 for x in re.findall(r"timeAgo\((\d{12,14})\)", b)]
+        if not wanted or not t or not link or not times:
+            continue
+        title = html.unescape(re.sub(r"<[^>]+>", "", t.group(1)))
+        title = re.sub(r"^(?:(?:re|fwd):\s*|\[[^\]]*(?:regression|patch|bug)[^\]]*\]\s*)+", "", title, flags=re.I)
+        title = " ".join(title.split())[:220]
+        if not title or title.lower() in seen or "(build)" in title:
+            continue
+        seen.add(title.lower())
+        out.append((times[-1], KernelBug(title, html.unescape(link.group(1)), times[0], "patch (" in b or ">patch" in b)))
+    return [b for _t, b in sorted(out, key=lambda x: -x[0])]
+
+
+def mainline_bugs() -> Optional[List[KernelBug]]:
+    """Asked when the list is opened, at most once an hour. None = no answer, or a page that isn't the list."""
+    import urllib.request
+    if _bugs["list"] is not None and time.monotonic() - _bugs["at"] < 3600:
+        return _bugs["list"]
+    try:
+        req = urllib.request.Request(REGZBOT, headers={"User-Agent": "PlunderGear", "Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = r.read(8 << 20)
+            if r.headers.get("Content-Encoding") == "gzip":
+                import zlib
+                data = zlib.decompressobj(31).decompress(data, 32 << 20)
+    except Exception:                                # noqa: BLE001 - said in the window as "no answer"
+        return None
+    page = data.decode("utf-8", "replace")
+    if "<hr><strong>current cycle" not in page:      # its layout changed: never "no problems" by mistake
+        return None
+    _bugs.update(at=time.monotonic(), list=parse_regzbot(page))
+    return _bugs["list"]
+
+
 def kernels() -> List[Kernel]:
-    """The installed kernels + the ones offered to install (Arch, Arch Zen, CachyOS, the LTS ones)."""
+    """The installed kernels + the ones offered to install (Arch, Arch Zen, CachyOS, the LTS ones, mainline)."""
     have = installed_kernels()
     run = FR.running_kernel()
     default = FR.default_kernel_user()
@@ -483,7 +610,8 @@ def kernels() -> List[Kernel]:
         eol = n in have and subprocess.run(["pacman", "-Si", n], env=FR.ENV, capture_output=True).returncode != 0
         eol = eol and n not in FR.AUR_KERNELS          # the AUR's are never in a repository
         out.append(Kernel(n, title, text, n in have, n == run, default == n, ver, FR.held(n), eol,
-                          KERNEL_GROUP.get(n, "manjaro"), n in FR.AUR_KERNELS))
+                          KERNEL_GROUP.get(n, "manjaro"),
+                          mainline_version() if n == FR.MAINLINE else "", n in FR.AUR_KERNELS))
     return out
 
 

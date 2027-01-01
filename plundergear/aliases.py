@@ -123,21 +123,44 @@ def distro_alias(taken: str) -> bool:
 FISH_LATE = "test -f ~/.config/fish/conf.d/plundergear.fish; and source ~/.config/fish/conf.d/plundergear.fish  " + MARK
 
 
+def _read_own(path: Path):
+    """A start-up file of the user's ("" = there is none yet, None = it can't be read: it stays untouched)."""
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_own(path: Path, text: str):
+    """Whole or not at all (a full disk emptied ~/.bashrc); a link to a dotfiles folder stays a link."""
+    real = Path(os.path.realpath(path))
+    real.parent.mkdir(parents=True, exist_ok=True)
+    tmp = real.with_name(real.name + ".plundergear-new")
+    try:
+        tmp.write_text(text)
+        if real.exists():
+            shutil.copymode(real, tmp)
+        os.replace(tmp, real)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _fish_late(on: bool):
     """config.fish reads the distro's aliases after conf.d - a line at its end reads ours once more, so ours
     win (only while one of ours replaces a distro alias)."""
     cfg = CONFIG / "fish/config.fish"
-    try:
-        text = cfg.read_text()
-    except OSError:
-        text = ""
+    text = _read_own(cfg)
+    if text is None:
+        return
     lines = [l for l in text.splitlines() if MARK not in l]
     if on:
         lines.append(FISH_LATE)
     new = "\n".join(lines) + ("\n" if lines else "")
     if new != text and (on or MARK in text):
-        cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text(new)
+        _write_own(cfg, new)
 
 
 def apply(state: Dict[str, dict], launch: List[str]) -> List[str]:
@@ -168,12 +191,9 @@ def apply(state: Dict[str, dict], launch: List[str]) -> List[str]:
         if sh in ("bash", "zsh"):
             rc = _rc(sh)
             hook = f'[ -f "{f}" ] && . "{f}"  {MARK}'
-            try:
-                text = rc.read_text()
-            except OSError:
-                text = ""
-            if MARK not in text:
-                rc.write_text(text + ("" if text.endswith("\n") or not text else "\n") + hook + "\n")
+            text = _read_own(rc)
+            if text is not None and MARK not in text and len(lines) > 1:      # nothing switched on: no line in it
+                _write_own(rc, text + ("" if text.endswith("\n") or not text else "\n") + hook + "\n")
         done.append(sh)
     return done
 

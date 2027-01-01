@@ -129,6 +129,7 @@ WHAT = {"core": "The base of the system.", "extra": "Most programs, and KDE Plas
         "multilib": "32-bit parts for Steam and Windows games.",
         "endeavouros": "EndeavourOS's own tools and settings.",
         "cachyos": "CachyOS's kernels, Proton and ready-made programs.",
+        "miffe": "The mainline kernel, ready-made.",
         "chaotic-aur": "AUR programs, ready-made.", "garuda": "Garuda's own tools and settings."}
 
 

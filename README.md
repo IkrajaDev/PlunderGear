@@ -177,7 +177,7 @@
 - **Mirrors**: fastest first, by hand or every week. Or pick them yourself.
 - **Package sources**: turn repositories on or off, or add your own. CachyOS in one click, with builds for your processor.
 - **Snapshots**: one before every update and clean-up (Snapper on Btrfs). Restore in the app, or start one from the boot menu (GRUB, Limine).
-- **Fix it**: new snapshots missing from the boot menu, keyring errors, broken downloads, file conflicts, no sound, failed services, `.pacnew` files and more.
+- **Fix it**: new snapshots missing from the boot menu, keyring errors, broken downloads, file conflicts, no sound, failed services, `.pacnew` files (the better choice is marked) and more.
 - **System messages**: the system's errors in plain words, and which ones matter.
 - **Clean-up**: old packages, build files, caches and logs. See the size first, pick what goes.
 
@@ -203,8 +203,8 @@
 #### Under the deck
 
 - **Deck**: live meters and cards (snapshots, news, temperatures, drive health, boot time, Proton). Arrange it your way.
-- **Tweaks**: speed, memory, drives and network, the recommended ones marked.
-- **Kernels**: install, remove or go back to an older one.
+- **Tweaks**: speed, memory, drives and network, the recommended ones marked. If something switches one off, **Fix all** puts it back.
+- **Kernels**: install, remove or go back to an older one. The mainline kernel too, for those who want the next version early, with its known problems listed.
 - **GRUB**: hide, reorder and rename menu entries, set the countdown, add Windows.
 - **Backup**: programs, settings and desktop in one file, for a fresh install.
 - **Shell commands**: `update`, `mirror` and `cleanup`.
@@ -301,7 +301,9 @@ PlunderGear collects no data. It only connects to:
 - pkgstats.archlinux.de and Flathub: how popular programs are
 - fwupd: firmware updates
 - The site of a repository's distro (e.g. cachyos.org): once, for its logo
-- keyserver.ubuntu.com: keys of CachyOS and the repositories you add
+- keyserver.ubuntu.com: keys of CachyOS, the mainline kernel's repository and the repositories you add
+- arch.miffe.org: the mainline kernel and its newest version number
+- linux-regtracking.leemhuis.info: only when you open **Known problems** of the mainline kernel
 - Servers and repositories you add
 - duckduckgo.com: only when you press **Search the web** at a system message (opens in your browser)
 - api.ipify.org or ifconfig.me: only when you press **Show** at your public IP

@@ -61,6 +61,8 @@ def _write(path: str, text: str, mode: int):
     tmp = path + ".plundergear-tmp~"
     with open(tmp, "w") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())                                # a power cut must not leave GRUB's file empty
     os.chmod(tmp, mode)
     os.replace(tmp, path)
 

@@ -7,11 +7,13 @@ Built from the 11-19 reinstall scripts (rendszer-frissites.sh = Arch-Update's st
 rendszer-takaritas.sh, mirrorok-rangsorolasa.sh). Everything here only READS; the changes are
 installer jobs (installer.py), the root parts fixed actions of root_helper.py."""
 
+import glob
 import html
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import urllib.parse
@@ -43,6 +45,12 @@ MIRRORLISTS = [("arch", "Arch", Path("/etc/pacman.d/mirrorlist")),          # th
 # every Arch-family distro's own signing keys - updated first, so the rest's signatures check out
 KEYRINGS = ("archlinux-keyring", "endeavouros-keyring", "cachyos-keyring", "manjaro-keyring", "chaotic-keyring",
             "artix-keyring", "rebornos-keyring", "arcolinux-keyring", "blackarch-keyring", "archlinuxcn-keyring")
+
+
+def keyrings_here(known: List[str]) -> List[str]:
+    """The installed key packages the package sources have (a distro's left-over one would stop pacman)."""
+    have = [k for k in KEYRINGS if k in known or glob.glob(f"/var/lib/pacman/local/{k}-[0-9]*")]
+    return [k for k in have if k in known or _run(["pacman", "-Si", k]).strip()]
 
 
 def system_name() -> str:
@@ -125,12 +133,7 @@ def dropped_packages() -> List[tuple]:
         req = set(f.get("Required By", "None").split()) - {"None"}
         cand[name] = (size, req)
     # never a kernel (Manjaro drops a series from its repo while it still runs the computer), nor its parts
-    kernels = set()
-    for d in Path("/usr/lib/modules").glob("*/pkgbase"):
-        try:
-            kernels.add(d.read_text().strip())
-        except OSError:
-            continue
+    kernels = _kernels()
     for n in list(cand):
         base = re.sub(r"-(headers|nvidia(-open)?|docs)$", "", n)
         if n in kernels or base in kernels:
@@ -404,14 +407,14 @@ def config_risk(path: str) -> str:
     if not path.endswith(".pacnew"):
         return ""
     cur = path[:-len(".pacnew")]
+    if cur in NEVER_NEW:                     # first: a user can't even read some of them
+        return NEVER_NEW[cur]
     try:
         new_text = open(path, errors="replace").read()
         cur_text = open(cur, errors="replace").read()
     except OSError:
         return ""
     base = os.path.basename(cur)
-    if cur in NEVER_NEW:
-        return NEVER_NEW[cur]
     if base == "sudoers" or cur.startswith("/etc/sudoers.d/"):
         if re.search(r"(?m)^\s*%wheel\s", cur_text) and not re.search(r"(?m)^\s*%wheel\s", new_text):
             return "The new one doesn't let administrators (wheel) use sudo - you would lose sudo. Keep yours."
@@ -433,6 +436,115 @@ def config_risk(path: str) -> str:
     return ""
 
 
+# which button is the better one (user 01-01: "Keep mine" was always the green one)
+ADVICE = {
+    "same": "The two are the same - the copy can go.",
+    "closed": "Only root can read it, so the two can't be compared here - yours works, keep it.",
+    "notext": "It isn't a text file - yours works, keep it.",
+    "words": "Your settings are all in the new one - only its explanations changed.",
+    "untouched": "You changed no setting in it - the new one brings the update's changes.",
+    "adds": "All your settings are in the new one - the update only adds to them.",
+    "nothing": "The update changed no setting - yours has everything.",
+    "both": "You and the update both changed settings - Merge keeps yours and brings in the new ones.",
+    "unsure": "The settings differ, and the old default isn't here to tell who changed what - look at them with Merge.",
+    "gone": "Its program is gone. Delete it only if you won't need those settings again.",
+    "oldsame": "The same as the one in use - the old copy can go.",
+    "old": "You removed the program once and it is back with other settings - Compare shows what yours were.",
+}
+
+
+def _settings(text: str) -> List[str]:
+    """A settings file's lines that do something, in order, spaces evened out (no comments, no empty lines).
+    sudo's #include is a setting."""
+    out = []
+    for line in text.splitlines():
+        line = " ".join(line.split())
+        if line and (line[0] not in "#;" or re.match(r"#include(dir)?\s", line)):
+            out.append(re.sub(r"^([\w.-]+) ?= ?", r"\1=", line))
+    return out
+
+
+def _only_adds(old: List[str], new: List[str]) -> bool:
+    """Everything of `old` is in `new`, in the same order."""
+    it = iter(new)
+    return all(line in it for line in old)
+
+
+def config_base(cur: str, new_text: str) -> Optional[str]:
+    """The default the user's file began as: the file in the newest cached package older than the installed one
+    where it differs from the new default. None = no such package on this computer."""
+    q = _run(["pacman", "-Qo", cur]).split()
+    if len(q) < 2:
+        return None
+    name, ver = q[-2], q[-1]
+    from plundergear import history
+    found = {}
+    for d in [history.PKG_CACHE] + history._user_caches(name):
+        try:
+            files = os.listdir(d)
+        except OSError:
+            continue
+        for f in files:
+            m = re.fullmatch(rf"{re.escape(name)}-({history.VERSION_RE})-[a-z0-9_]+\.pkg\.tar\.(zst|xz|gz)", f)
+            if m:
+                found[m.group(1)] = os.path.join(d, f)
+    older = [v for v in found if _run(["vercmp", v, ver]).strip().startswith("-")]
+    import functools
+    older.sort(key=functools.cmp_to_key(lambda a, b: int(_run(["vercmp", a, b]).strip() or 0)), reverse=True)
+    for v in older[:4]:
+        try:
+            p = subprocess.run(["bsdtar", "-xOqf", found[v], cur.lstrip("/")], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        text = p.stdout.decode("utf-8", "replace")
+        if p.returncode == 0 and text != new_text:
+            return text
+    return None
+
+
+def config_advice(path: str) -> Tuple[str, str]:
+    """(the better choice: "keep" / "new" / "merge" / "" = neither, why). The new one only when nothing of the user's
+    is lost with it. Slow-ish (reads a cached package): not on the window's thread."""
+    cur = path.rsplit(".", 1)[0]
+    if path.endswith(".pacsave"):
+        if not os.path.exists(cur):
+            return "", ADVICE["gone"]
+        try:
+            same = open(cur, "rb").read() == open(path, "rb").read()
+        except OSError:
+            return "", ""
+        return ("keep", ADVICE["oldsame"]) if same else ("", ADVICE["old"])
+    risk = config_risk(path)
+    if risk:
+        return "keep", risk
+    try:
+        mine_b, new_b = open(cur, "rb").read(), open(path, "rb").read()
+    except OSError:
+        return "keep", ADVICE["closed"]
+    if mine_b == new_b:
+        return "keep", ADVICE["same"]
+    if b"\0" in mine_b + new_b:
+        return "keep", ADVICE["notext"]
+    new_text = new_b.decode("utf-8", "replace")
+    mine, new = _settings(mine_b.decode("utf-8", "replace")), _settings(new_text)
+    if mine == new:
+        return "new", ADVICE["words"]
+    base_text = config_base(cur, new_text)
+    if base_text is None:
+        return "merge", ADVICE["unsure"]
+    base = _settings(base_text)
+    if mine == base:
+        return "new", ADVICE["untouched"]
+    if new == base:
+        return "keep", ADVICE["nothing"]
+    # a default the user took out on purpose would come back with the new one: then it isn't "only adds"
+    if _only_adds(mine, new) and _only_adds(base, mine):
+        return "new", ADVICE["adds"]
+    if _only_adds(new, mine) and _only_adds(base, new):
+        return "keep", ADVICE["nothing"]
+    return "merge", ADVICE["both"]
+
+
 # ------------------------------------------------------------------ clean-up
 
 @dataclass
@@ -452,10 +564,13 @@ class CleanItem:
 KEEP_CACHE = ("mesa_shader_cache", "mesa_shader_cache_db", "radv_builtin_shaders", "nvidia", "nv_vulkan_cache",
               "plunderhub", "plunderhub-venv", "plundergear", "fontconfig", "kitty", "fish", "kioexec", "krunner",
               "plasmashell", "spectacle")
-DEV_CACHE = ("uv", "pip", "pipx", "go-build", "node-gyp", "yarn", "pnpm", "typescript", "ms-playwright",
-             "ProtonPlus", "spotify")
+DEV_CACHE = ("uv", "pip", "pipx", "go-build", "node-gyp", "yarn", "pnpm", "typescript",
+             "ProtonPlus")
 BROWSER_CACHE = ("zen", "mozilla", "chromium", "google-chrome", "BraveSoftware", "vivaldi", "microsoft-edge",
                  "librewolf")
+FLATPAK_BROWSERS = ("org.mozilla.firefox", "app.zen_browser.zen", "com.google.Chrome", "org.chromium.Chromium",
+                    "com.brave.Browser", "com.vivaldi.Vivaldi", "com.microsoft.Edge", "io.gitlab.librewolf-community",
+                    "io.github.ungoogled_software.ungoogled_chromium")
 _SIZE = re.compile(r"disk space saved:\s*([\d.]+)\s*([KMGT]?i?B)")
 _UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
 
@@ -493,8 +608,9 @@ def _paccache_bytes(args: List[str]) -> int:
 def _browser_cache_dirs() -> List[str]:
     """Only the cache folders inside the browsers' cache (logins, cookies and filter lists stay)."""
     out = []
-    for name in BROWSER_CACHE:
-        top = HOME / ".cache" / name
+    tops = [HOME / ".cache" / name for name in BROWSER_CACHE] + \
+        [HOME / ".var/app" / a / "cache" for a in FLATPAK_BROWSERS]
+    for top in tops:
         if not top.is_dir():
             continue
         for root, dirs, _files in os.walk(top):
@@ -508,10 +624,101 @@ def _browser_cache_dirs() -> List[str]:
     return out
 
 
-def measure() -> List[CleanItem]:
-    """What could go, and how much room each gives back. Slow-ish (sizes) - off the GTK thread."""
+def _kernels() -> set:
+    from plundergear import firstaid_root as FR
+    return FR.kernels_here()
+
+
+_DESKTOP = ("sddm", "plasma-login-manager", "gdm", "lightdm", "ly", "greetd", "plasma-desktop", "plasma-workspace", "kwin",
+            "gnome-shell", "mutter", "hyprland", "pipewire", "systemd", "pacman")
+
+
+def vital(name: str) -> bool:
+    """Without it the computer may not start, show the desktop or get online."""
+    return name in _DESKTOP or bool(_never_orphan().fullmatch(name)) or name in _kernels()
+
+
+def _never_orphan():
+    from plundergear import firstaid_root as FR
+    return FR.NEVER_ORPHAN
+
+
+def orphans() -> List[str]:
+    """Packages that came in for another one and nothing needs now - without a kernel, its parts and the like."""
+    from plundergear import firstaid_root as FR
+    return FR.removable(_run(["pacman", "-Qtdq"]).split())
+
+
+def flatpak_apps() -> Optional[set]:
+    """The installed Flatpak apps; None = flatpak didn't say (then nobody's data counts as left behind)."""
+    try:
+        p = subprocess.run(["flatpak", "list", "--app", "--columns=application"], capture_output=True, text=True,
+                           timeout=60, env={**os.environ, "LC_ALL": "C.UTF-8"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return set(p.stdout.split()) if p.returncode == 0 else None
+
+
+def flatpak_unused() -> Optional[List[tuple]]:
+    """[(name, branch, bytes)] `flatpak uninstall --unused` would take - asked without a terminal it lists them and
+    answers its own question with no. None = can't tell."""
+    out = []
+    for scope, top in (("--system", Path("/var/lib/flatpak")), ("--user", HOME / ".local/share/flatpak")):
+        try:
+            p = subprocess.run(["flatpak", "uninstall", scope, "--unused"], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=60, env={**os.environ, "LC_ALL": "C.UTF-8"})
+        except (OSError, subprocess.SubprocessError):
+            return None
+        rows = re.findall(r"(?m)^\s*\d+\.\s+(?:\[.\]\s+)?([\w-]+(?:\.[\w-]+)+)\s+(\S+)", p.stdout)
+        if not rows and "Nothing unused" not in p.stdout:
+            return None
+        out += [(n, b, du(*top.glob(f"runtime/{n}/*/{b}"))) for n, b in rows]
+    return out
+
+
+def _old_journal() -> int:
+    """Bytes of the system log's closed files older than two weeks - what journalctl --vacuum-time=2weeks deletes."""
+    total, cutoff = 0, time.time() - 14 * 86400
+    for top in ("/var/log/journal", "/run/log/journal"):
+        for f in Path(top).glob("*/*@*.journal*"):
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            total += st.st_blocks * 512 if st.st_mtime < cutoff else 0
+    return total
+
+
+def still_right(item: CleanItem) -> Optional[CleanItem]:
+    """Looked at again right before it is deleted: the list can be hours old. What is needed / installed again since
+    stays. None = nothing left of it."""
+    import copy
+    it = copy.copy(item)
+    if item.id in ("orphans", "dropped"):
+        now = set(orphans()) if item.id == "orphans" else {n for n, _sz in dropped_packages()}
+        it.names = [n for n in item.names if n in now]
+        return it if it.names else None
+    if item.id == "flatpak-leftover":
+        apps = flatpak_apps()
+        it.paths = [] if apps is None else [p for p in item.paths if os.path.basename(p) not in apps]
+        it.names = [os.path.basename(p) for p in it.paths]
+        return it if it.paths else None
+    return it
+
+
+def clean_needs_snapshot(items: List[CleanItem]) -> bool:
+    """A system snapshot only helps with what it holds: packages and /etc. Before emptying caches it only kept the
+    deleted files' room taken."""
+    return any(i.id in ("orphans", "dropped") or (i.id == "backups" and i.root) for i in items)
+
+
+def measure(only=None) -> List[CleanItem]:
+    """What could go, and how much room each gives back. Slow-ish (sizes) - off the GTK thread. only: these ids."""
     items: List[CleanItem] = []
-    if shutil.which("paccache"):
+
+    def want(i):
+        return only is None or i in only
+    if want("pkgcache") and shutil.which("paccache"):
         k, ign = keep_versions(), _kept_back_args()
         size = _paccache_bytes([f"-dk{k}"] + ign) + _paccache_bytes(["-duk0"] + ign) + \
             du(*Path("/var/cache/pacman/pkg").glob("download-*"))
@@ -519,15 +726,15 @@ def measure() -> List[CleanItem]:
                                ("Earlier versions of your programs. The last one stays - to go back to." if k == 1 else
                                 f"Earlier versions of your programs. The last {k} stay - to go back to."),
                                size, root=True))
-    orphans = _run(["pacman", "-Qtdq"]).split()
-    if orphans:
+    lone = orphans() if want("orphans") else []
+    if lone:
         size = 0
-        for m in re.finditer(r"Installed Size\s*:\s*([\d.,]+)\s*(\w+)", _run(["pacman", "-Qi"] + orphans)):
+        for m in re.finditer(r"Installed Size\s*:\s*([\d.,]+)\s*(\w+)", _run(["pacman", "-Qi"] + lone)):
             size += int(float(m.group(1).replace(",", ".")) * _UNITS.get(m.group(2), 1))
-        items.append(CleanItem("orphans", f"Packages nothing needs ({len(orphans)})",
+        items.append(CleanItem("orphans", f"Packages nothing needs ({len(lone)})",
                                "Left behind by removed programs or by updates.",
-                               size, root=True, names=orphans))
-    gone = dropped_packages()
+                               size, root=True, names=lone))
+    gone = dropped_packages() if want("dropped") else []
     if gone:
         names = [n for n, _sz in gone]
         x11 = (os.environ.get("XDG_SESSION_TYPE") == "x11" and
@@ -539,23 +746,28 @@ def measure() -> List[CleanItem]:
                                warn="You are in an X11 session - keep these if you use it."
                                if x11 else "Keep the ones you still use."))
     aur = [str(p) for p in (HOME / ".cache/yay", HOME / ".cache/paru") if p.exists()]
-    if aur:
+    if aur and want("aurcache"):
         items.append(CleanItem("aurcache", "AUR build files", "Downloaded by yay / paru. Fetched again if needed.",
                                du(*aur), paths=aur))
     dev = [str(HOME / ".cache" / d) for d in DEV_CACHE if (HOME / ".cache" / d).exists()]
     dev += [str(p) for p in (HOME / ".npm/_cacache", HOME / ".cargo/registry/cache", HOME / ".gradle/caches") if p.exists()]
-    if dev:
+    if dev and want("devcache"):
         items.append(CleanItem("devcache", "Download caches of tools",
-                               "pip, npm, cargo, ProtonPlus, Spotify… Fetched again if needed.",
+                               "pip, npm, cargo, ProtonPlus… Fetched again if needed.",
                                du(*dev), paths=dev))
-    browser = _browser_cache_dirs()
+    own = [str(HOME / ".cache" / d) for d in ("spotify", "ms-playwright") if (HOME / ".cache" / d).exists()]
+    if own and want("owncache"):
+        items.append(CleanItem("owncache", "Downloads of Spotify and Playwright",
+                               "These don't come back by themselves.", du(*own), paths=own, default=False,
+                               warn="Songs saved for offline listening go too."))
+    browser = _browser_cache_dirs() if want("browser") else []
     if browser:
         # not ticked by default: pages load slower again until the browser has refilled it
         items.append(CleanItem("browser", "Browser caches", "Saved web pages. Logins and bookmarks stay.",
                                du(*browser), paths=browser, default=False))
     thumbs = []
     cutoff = time.time() - 30 * 86400
-    for root, _d, files in os.walk(HOME / ".cache/thumbnails", onerror=lambda e: None):
+    for root, _d, files in os.walk(HOME / ".cache/thumbnails") if want("thumbs") else ():
         for f in files:
             p = os.path.join(root, f)
             try:
@@ -564,28 +776,32 @@ def measure() -> List[CleanItem]:
             except OSError:
                 pass
     if thumbs:
-        items.append(CleanItem("thumbs", "Old picture previews", "Not looked at for a month.",
+        items.append(CleanItem("thumbs", "Old picture previews", "Made more than a month ago.",
                                du(*thumbs), paths=thumbs))
-    m = re.search(r"take up ([\d.]+)\s*([KMGT]?)", _run(["journalctl", "--disk-usage"]))
-    if m:
-        total = int(float(m.group(1)) * {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}[m.group(2)])
+    old_log = _old_journal() if want("journal") else 0
+    if old_log:
+        total = journal_total()
         items.append(CleanItem("journal", "System log older than 2 weeks",
-                               f"The log keeps the last two weeks (now {human(total)} in all).", -1, root=True))
-    core = du("/var/lib/systemd/coredump")
+                               f"The log keeps the last two weeks (now {human(total)} in all).", old_log, root=True))
+    core = du("/var/lib/systemd/coredump") if want("coredump") else 0
     if core:
         items.append(CleanItem("coredump", "Crash reports", "Memory dumps of programs that crashed.", core, root=True))
     if shutil.which("flatpak"):
-        items.append(CleanItem("flatpak-unused", "Flatpak parts no app uses",
-                               "Left behind by removed or updated apps.", -1))
-        apps = set(_run(["flatpak", "list", "--app", "--columns=application"]).split())
+        unused = flatpak_unused() if want("flatpak-unused") else []
+        if unused is None or unused:
+            items.append(CleanItem("flatpak-unused", "Flatpak parts no app uses",
+                                   "Left behind by removed or updated apps.",
+                                   -1 if unused is None else sum(sz for _n, _b, sz in unused),
+                                   names=[f"{n} {b}" for n, b, _sz in unused or []]))
+        apps = flatpak_apps() if want("flatpak-leftover") else None
         left = sorted(p for p in (HOME / ".var/app").glob("*")
-                      if p.is_dir() and p.name not in apps and not _only_browser_bridge(p))
+                      if p.is_dir() and p.name not in apps and not _only_browser_bridge(p)) if apps is not None else []
         if left:
             items.append(CleanItem("flatpak-leftover", f"Data of removed Flatpak apps ({len(left)})",
                                    "Settings and files they left behind.", du(*left, frees=True), default=False,
                                    warn="May hold game saves - check the list.",
                                    names=[p.name for p in left], paths=[str(p) for p in left]))
-    backups = _old_backups()
+    backups = _old_backups() if want("backups") else []
     if backups:
         items.append(CleanItem("backups", f"Old backup copies ({len(backups)})",
                                "Settings copies older than a month.",
@@ -593,14 +809,14 @@ def measure() -> List[CleanItem]:
                                root=any(not b.startswith(str(HOME)) for b in backups),
                                names=[os.path.basename(b) for b in backups[:12]],
                                paths=[b for b in backups if b.startswith(str(HOME))]))
-    old = old_systems()
+    old = old_systems() if want("old-systems") else []
     if old:
         items.append(CleanItem("old-systems", f"Systems put aside by Restore ({len(old)})",
                                "The system as it was before you restored a snapshot.", -1, default=False,
                                warn="After this you can't switch back to it.", root=True, names=old))
     trash = [str(HOME / ".local/share/Trash/files"), str(HOME / ".local/share/Trash/info"),
              str(HOME / ".local/share/Trash/expunged")]
-    size = du(*trash)
+    size = du(*trash) if want("trash") else 0
     if size:
         items.append(CleanItem("trash", "Trash", "Files you deleted.", size,
                                default=False, warn="Gone for good.", paths=trash))
@@ -658,8 +874,8 @@ def footprint(ids) -> int:
     """Bytes the picked clean-up items take now - measured before and after, the difference is what was
     freed (the journal and Flatpak runtimes by their totals, as the reinstall script did)."""
     total = 0
-    for item in measure():
-        if item.id in ids and item.size > 0:
+    for item in measure([i for i in ids if i not in ("journal", "flatpak-unused")]):
+        if item.size > 0:
             total += item.size
     if "journal" in ids:
         total += journal_total()
@@ -668,9 +884,24 @@ def footprint(ids) -> int:
     return total
 
 
-def remove_paths(paths: List[str]):
-    """The user-side deletions of a clean-up: only under the home folder, never through a symlink."""
-    home = str(HOME) + os.sep
+def _rmtree(top: str):
+    """A whole folder. Go's build files come write-protected (also for their owner): made writable first."""
+    for root, dirs, _files in os.walk(top):
+        for d in [root] + [os.path.join(root, d) for d in dirs]:
+            try:
+                st = os.lstat(d)
+                if stat.S_ISDIR(st.st_mode) and st.st_mode & 0o700 != 0o700:
+                    os.chmod(d, st.st_mode | 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(top, ignore_errors=True)
+
+
+def remove_paths(paths: List[str]) -> List[str]:
+    """The user-side deletions of a clean-up: only under the home folder, never through a symlink. What could not be
+    deleted comes back."""
+    home = os.path.realpath(HOME) + os.sep
+    left = []
     for p in paths:
         real = os.path.realpath(p)
         if not real.startswith(home) or os.path.islink(p):
@@ -679,11 +910,14 @@ def remove_paths(paths: List[str]):
             if real.endswith(("/Trash/files", "/Trash/info", "/Trash/expunged")):
                 for child in os.listdir(real):       # keep the Trash folders themselves
                     c = os.path.join(real, child)
-                    shutil.rmtree(c, ignore_errors=True) if os.path.isdir(c) and not os.path.islink(c) else _unlink(c)
-            else:
-                shutil.rmtree(real, ignore_errors=True)
+                    _rmtree(c) if os.path.isdir(c) and not os.path.islink(c) else _unlink(c)
+                    left += [c] if os.path.lexists(c) else []
+                continue
+            _rmtree(real)
         else:
             _unlink(real)
+        left += [real] if os.path.lexists(real) else []
+    return left
 
 
 def clean_steps(item: CleanItem) -> list:
@@ -1003,9 +1237,17 @@ def snap_rows(snaps: List[Snapshot]) -> List[SnapRow]:
 SNAP_KEEP_DEFAULT = 50
 
 
+def _snap_keep() -> int:
+    """What Snapper itself goes by (NUMBER_LIMIT, "50" or "2-10"): the distro or the user may have set another number
+    than PlunderGear remembers. 0 = can't tell."""
+    from plundergear import root_helper
+    m = re.fullmatch(r"(?:\d+-)?(\d+)", root_helper._snapper_value("root", "NUMBER_LIMIT").strip())
+    return int(m.group(1)) if m else 0
+
+
 def snap_settings() -> Dict:
     from plundergear import settings
-    return {"keep": int(settings.get("snap_keep", SNAP_KEEP_DEFAULT) or SNAP_KEEP_DEFAULT),
+    return {"keep": _snap_keep() or int(settings.get("snap_keep", SNAP_KEEP_DEFAULT) or SNAP_KEEP_DEFAULT),
             "before_update": bool(settings.get("snap_before_update", True)),
             "before_clean": bool(settings.get("snap_before_clean", True)),
             "after_update": bool(settings.get("snap_after_update", False))}
@@ -1120,26 +1362,6 @@ def _same_as_last(desc: str, minutes: int = 20) -> bool:
     return time.time() - when < minutes * 60
 
 
-def set_snap_keep(n: int) -> Tuple[bool, str]:
-    """How many snapshots stay (Snapper's NUMBER_LIMIT); the extra ones go right away."""
-    from plundergear import settings
-    n = max(5, min(200, int(n)))
-    settings.set("snap_keep", n)
-    try:
-        p = subprocess.run(["snapper", "-c", "root", "set-config", f"NUMBER_LIMIT={n}",
-                            f"NUMBER_LIMIT_IMPORTANT={min(10, n)}"], capture_output=True, text=True, timeout=60)
-        if p.returncode != 0:
-            return False, (p.stderr or p.stdout).strip()
-        subprocess.run(["snapper", "-c", "root", "cleanup", "number"], capture_output=True, text=True, timeout=600)
-        for conf in part_configs():
-            subprocess.run(["snapper", "-c", conf, "set-config", f"NUMBER_LIMIT={n}", f"NUMBER_LIMIT_IMPORTANT={min(10, n)}"],
-                           capture_output=True, text=True, timeout=60)
-            subprocess.run(["snapper", "-c", conf, "cleanup", "number"], capture_output=True, text=True, timeout=600)
-    except (OSError, subprocess.SubprocessError) as e:
-        return False, str(e)
-    return True, ""
-
-
 def snapper_allowed(conf: str = "root") -> bool:
     """May this user list / take snapshots without root? (ALLOW_USERS / ALLOW_GROUPS of the config;
     the config files are world-readable; root itself is always allowed)."""
@@ -1198,6 +1420,9 @@ class FailedUnit:
     user: bool                 # a --user unit (restarted without the password)
 
 
+TIGHT = 50 * 1024 ** 3
+
+
 @dataclass
 class DiskUse:
     target: str
@@ -1208,6 +1433,11 @@ class DiskUse:
     @property
     def percent(self) -> int:
         return int(100 * self.used / self.size) if self.size else 0
+
+    @property
+    def tight(self) -> bool:
+        """Nearly full - a 4 TB drive at 91% still has 360 GB: that is no trouble."""
+        return self.percent >= 90 and self.avail < TIGHT
 
 
 @dataclass
@@ -1341,8 +1571,12 @@ def clean_parts(item: CleanItem):
         sizes = _pkg_sizes(item.names)
         parts = [{"key": n, "label": n, "size": sizes.get(n, 0), "paths": [], "names": [n]} for n in item.names]
         return sorted(parts, key=lambda p: -p["size"]), True
-    if i in ("aurcache", "devcache"):
-        return sorted(_subdirs(item.paths, lambda top, n: f"{os.path.basename(top)}: {n}" if i == "devcache"
+    if i == "flatpak-unused":
+        sizes = {f"{n} {b}": sz for n, b, sz in flatpak_unused() or []}
+        return sorted(({"key": n, "label": n, "size": sizes.get(n, 0), "paths": [], "names": []} for n in item.names),
+                      key=lambda p: -p["size"]), False
+    if i in ("aurcache", "devcache", "owncache"):
+        return sorted(_subdirs(item.paths, lambda top, n: f"{os.path.basename(top)}: {n}" if i != "aurcache"
                                else n), key=lambda p: -p["size"]), True
     if i == "browser":
         parts = []

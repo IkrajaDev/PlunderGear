@@ -85,6 +85,8 @@ PlasmoidItem {
     property var hibak: ({})
     readonly property int osszes: lista.P.length + lista.A.length + lista.F.length
     property bool keres: false
+    property double keresOta: 0
+    readonly property bool hibas: Object.keys(hibak).length > 0
     property bool voltEllenorzes: false
     property string utoljara: ""
     property var nyitva: ({ P: true, A: true, F: true })
@@ -125,8 +127,9 @@ PlasmoidItem {
         if (keres && !voltEllenorzes) return tr("Looking…")
         if (!voltEllenorzes) return tr("Not checked yet")
         var s = osszes > 0
-            ? osszes + " updates – Arch: " + lista.P.length + ", AUR: " + lista.A.length + ", Flatpak: " + lista.F.length
-            : "Up to date"
+            ? osszes + (osszes === 1 ? tr(" update") : alak(tr(" updates"), osszes)) + " – Arch: " + lista.P.length
+              + ", AUR: " + lista.A.length + ", Flatpak: " + lista.F.length
+            : hibas ? tr("Couldn't look for updates") : tr("Up to date")
         return s + tr("\nChecked: ") + utoljara + tr("\nRight click: look again")
     }
 
@@ -165,6 +168,7 @@ PlasmoidItem {
     function ellenoriz() {
         if (keres || frissul) return
         keres = true
+        keresOta = Date.now()
         futtat("bash '" + kodDir + "check.sh'")
     }
     function feldolgoz(szoveg) {
@@ -174,7 +178,9 @@ PlasmoidItem {
             if (r[0] === "ERROR") h[r[1]] = r.slice(2).join("|")
             else if (uj[r[0]] !== undefined && r.length >= 4) uj[r[0]].push({ nev: r[1], regi: r[2], ujv: r[3] })
         })
-        lista = uj
+        // a source that could not be asked: what was known from it stays listed
+        ;["P", "A", "F"].forEach(function (k) { if (h[k] !== undefined && uj[k].length === 0) uj[k] = lista[k] })
+        if (JSON.stringify(uj) !== JSON.stringify(lista)) lista = uj      // the same again: the rows aren't built anew
         hibak = h
         ertesit(uj)
         utoljara = Qt.formatTime(new Date(), "HH:mm")
@@ -198,7 +204,7 @@ PlasmoidItem {
         }
         allapot = a
         // finished just now: the list is looked at again (what is left)
-        if (regi === "running" && fut !== "running") { keres = false; ellenoriz() }
+        if (regi === "running" && fut !== "running") { belyeg = "?"; keres = false; ellenoriz() }
     }
     function frissitMind(mindenkepp) {
         if (frissul) return
@@ -294,6 +300,8 @@ PlasmoidItem {
         interval: 60 * 1000; running: true; repeat: true
         onTriggered: {
             root.olvasd()
+            // a look that never came back: not "Looking…" for ever
+            if (root.keres && Date.now() - root.keresOta > 12 * 60 * 1000) root.keres = false
             // a schedule without the look at start counts from when the panel started
             if (root.ellenorzesIdeje === 0) root.ellenorzesIdeje = root.indulasIdeje
             if (root.idokoz > 0 && Date.now() - root.ellenorzesIdeje >= root.idokoz)
@@ -321,8 +329,10 @@ PlasmoidItem {
             }
         }
         var b = (sorok[0] || "").trim()
-        if (belyeg !== "?" && b !== belyeg && !frissul) { keres = false; ellenoriz() }
-        belyeg = b
+        if (b !== "busy" && !dolgozik && !keres) {       // in the middle of one: looked at once it is over
+            if (belyeg !== "?" && b !== belyeg) ellenoriz()
+            belyeg = b
+        }
         // the window's run: only while it keeps talking (a window that died leaves no endless bar)
         var a = {}
         var m = (sorok[1] || "").match(/^(\d+) (.*)$/)
@@ -518,7 +528,9 @@ PlasmoidItem {
                         font.weight: Font.Bold
                         text: root.frissul ? tr("Updating…") : root.appFrissul ? tr("Updating in PlunderGear…")
                             : root.osszes > 0 ? root.osszes + (root.osszes === 1 ? tr(" update") : alak(tr(" updates"), root.osszes))
+                            : root.hibas ? tr("Couldn't look for updates")
                             : root.voltEllenorzes ? tr("Up to date") : tr("Updates")
+                        wrapMode: Text.WordWrap
                     }
                     Felirat {
                         Layout.fillWidth: true
@@ -527,7 +539,7 @@ PlasmoidItem {
                         wrapMode: Text.WordWrap          // two lines in most languages
                         text: root.keres ? tr("Looking for updates…")
                             : (root.voltEllenorzes ? tr("Checked at ") + root.utoljara : tr("Not checked yet"))
-                              + (root.kezzel ? tr("  ·  automatic looks are off") : tr("  ·  right click the icon to look again"))
+                              + (root.kezzel ? tr("  ·  automatic looks are off") : "")
                     }
                 }
                 Chip {
@@ -766,7 +778,7 @@ PlasmoidItem {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     color: root.cDanger
-                                    text: tr("Could not look: ") + forrasKartya.hiba
+                                    text: tr("Could not look: ") + tr(forrasKartya.hiba)
                                 }
                                 Repeater {
                                     model: forrasKartya.nyitott ? forrasKartya.elemek : []
@@ -839,13 +851,14 @@ PlasmoidItem {
                 Layout.fillWidth: true
                 spacing: 8
                 Chip {
+                    visible: root.osszes > 0 || root.dolgozik      // nothing to update: no dead button
                     Layout.fillWidth: true
                     fo: true
                     text: root.frissul ? tr("Updating…") : root.appFrissul ? tr("Updating in PlunderGear…") : tr("Update all")
                     tiltott: root.dolgozik || root.keres || root.osszes === 0
                     onKattint: root.frissitMind(false)
                 }
-                Chip { text: tr("Open"); onKattint: root.menj("") }
+                Chip { text: root.osszes > 0 || root.dolgozik ? tr("Open") : tr("Open PlunderGear"); onKattint: root.menj("") }
             }
 
 

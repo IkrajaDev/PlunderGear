@@ -40,22 +40,32 @@ def touch_stamp():
         pass
 
 
-def share_updates(found: dict):
+def share_updates(found: dict, who: str = "app"):
     """The window found these ({(kind, name): (old, new)}): the PlunderGear Update widget shows the same at once."""
     try:
         RUN.mkdir(parents=True, exist_ok=True)
-        lines = [f"FROM app {int(time.time())}"]
+        lines = [" ".join(("FROM", who, str(int(time.time()))))]
         for (kind, name), (old, new) in sorted(found.items()):
             if kind in _KIND:
                 lines.append(f"{_KIND[kind]}|{name}|{old}|{new}")
         from plundergear import updates
         for kind in updates.ERRORS:                  # the widget then doesn't say "up to date" either
             lines.append("|".join(["ERROR", _KIND.get(kind, "P"), "could not be checked (no internet?)"]))
-        tmp = LIST.with_suffix(".tmp")
+        tmp = LIST.with_suffix(f".{os.getpid()}")
         tmp.write_text("\n".join(lines) + "\n")
         tmp.replace(LIST)
     except OSError:
         pass
+
+
+def look() -> int:
+    """`--tray look`, the panel button's look: the same one as the window's (before 01-01 a shell script of its own:
+    it missed some AUR programs and didn't notice when the AUR gave no answer). Prints the list, and shares it."""
+    from plundergear import updates
+    found = updates.check()
+    share_updates(found, who="widget")
+    print("\n".join(LIST.read_text().splitlines()[1:]))
+    return 0
 
 
 def shared_updates():
@@ -297,11 +307,13 @@ def main(argv) -> int:
     cmd = argv[0] if argv else ""
     if cmd == "update":
         return update(force="--force" in argv[1:], known=_known(argv[1:]))
+    if cmd == "look":
+        return look()
     if cmd == "clear":                     # the widget's "OK" on a finished run
         try:
             STATUS.unlink()
         except OSError:
             pass
         return 0
-    print("plundergear --tray update [--force] [--pacman a,b --aur N --flatpak N] | clear")
+    print("plundergear --tray update [--force] [--pacman a,b --aur N --flatpak N] | look | clear")
     return 2

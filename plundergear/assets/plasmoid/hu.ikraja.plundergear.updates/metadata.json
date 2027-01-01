@@ -10,7 +10,7 @@
             }
         ],
         "License": "GPL-3.0-or-later",
-        "Version": "1.10",
+        "Version": "1.11",
         "Category": "System Information"
     },
     "KPackageStructure": "Plasma/Applet",

@@ -14,6 +14,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear import reinstall as R  # noqa: E402
 from plundergear import icons, reflow  # noqa: E402
 from plundergear.i18n import tr  # noqa: E402
@@ -272,8 +273,8 @@ class ReinstallPage:
             self.loading = True
 
             def work():
-                progs = R.programs()
-                items = R.setting_items() + R.desktop_items() + R.extra_items()
+                progs = attempt([], R.programs)
+                items = attempt([], R.setting_items) + attempt([], R.desktop_items) + attempt([], R.extra_items)
                 GLib.idle_add(self._loaded, progs, items)
             threading.Thread(target=work, daemon=True).start()
 

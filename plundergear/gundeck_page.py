@@ -20,6 +20,7 @@ from gi.repository import GdkPixbuf, GLib, Gtk, Pango  # noqa: E402
 
 from pathlib import Path  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear import catalog, gaming, i18n, source_logos  # noqa: E402
 from plundergear.reflow import Flex  # noqa: E402
 from plundergear import cargo_index  # noqa: E402
@@ -152,12 +153,19 @@ class GunDeckPage:
 
     # ------------------------------------------------------------ check-up
     def run_checks(self):
+        if getattr(self, "_checking", False):
+            return
+        self._checking = True
+        if self.checks and self.tab == "checkup":        # "Check again" says that it is at it
+            self._changed()
+
         def work():
-            res = gaming.run_checks()
+            res = attempt([], gaming.run_checks)
             GLib.idle_add(self._checks_ready, res)
         threading.Thread(target=work, daemon=True).start()
 
     def _checks_ready(self, res):
+        self._checking = False
         self.checks = res
         todo = sum(1 for c in res if c.status == gaming.WARN)
         self.tab_buttons["checkup"].set_label(f"Check-up · {todo}" if todo else "Check-up")
@@ -178,7 +186,14 @@ class GunDeckPage:
 
     def _build_checkup(self):
         if not self.checks:
-            self.body.pack_start(_label("Checking your system…", "page-sub"), False, False, 0)
+            self.body.pack_start(_label("Checking your system…" if self._checking else "It did not work", "page-sub"),
+                                 False, False, 0)
+            if not self._checking:
+                b = Gtk.Button(label="Check again")
+                b.get_style_context().add_class("chip")
+                b.set_halign(Gtk.Align.START)
+                b.connect("clicked", lambda *_: self.run_checks())
+                self.body.pack_start(b, False, False, 0)
             return
         todo = [c for c in self.checks if c.status == gaming.WARN and c.fix]
         from plundergear import reflow
@@ -205,7 +220,8 @@ class GunDeckPage:
             b.set_sensitive(not self._fix_running())
             b.connect("clicked", lambda *_: self._fix(todo))
             hero.pack_end(b, False, False, 0)
-        again = Gtk.Button(label="Check again")
+        again = Gtk.Button(label="Checking…" if self._checking else "Check again")
+        again.set_sensitive(not self._checking)
         again.get_style_context().add_class("chip")
         again.set_valign(Gtk.Align.CENTER)
         again.connect("clicked", lambda *_: (self.run_checks()))
@@ -697,7 +713,8 @@ class GunDeckPage:
     def _proton_ready(self, info):
         import time as _time
         self._proton_loading = False
-        self._proton_at = _time.time()
+        # GitHub didn't answer: asked again in a minute, not in a quarter of an hour
+        self._proton_at = _time.time() - (0 if all(i["release"] for i in info.values()) else 14 * 60)
         self.proton = info
         if os.environ.get("PLUNDERGEAR_VERSIONS"):       # dev aid: open the versions window
             GLib.timeout_add(500, lambda: self._open_versions(os.environ.pop("PLUNDERGEAR_VERSIONS")) and False)

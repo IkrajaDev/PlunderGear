@@ -4,12 +4,10 @@
 """Restarting the computer from PlunderGear - never under a running job (a partition move, an update putting
 packages in, a boot file being written would stop halfway: pre-release review 12-05). Busy: the restart waits
 until the line is empty (and no other program holds pacman's lock), then goes."""
-import os
 import subprocess
 
 from gi.repository import GLib
 
-DB_LCK = "/var/lib/pacman/db.lck"
 # KDE's own way first (the session closes properly, programs can save), a plain reboot when it isn't there
 _REBOOT = ("gdbus call --session --dest org.kde.Shutdown --object-path /Shutdown "
            "--method org.kde.Shutdown.logoutAndReboot >/dev/null 2>&1 || systemctl reboot")
@@ -53,7 +51,8 @@ def busy_with(_widget=None) -> str:
     what = jobs_busy()
     if what:
         return what
-    if os.path.exists(DB_LCK):
+    from plundergear.installer import pacman_lock
+    if pacman_lock() == "busy":               # (a lock a stopped update left would be waited for for ever)
         return "a package update in another program"
     return ""
 

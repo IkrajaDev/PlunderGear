@@ -10,7 +10,7 @@ import os
 import subprocess
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from plundergear import tweaks_root as R
 
@@ -315,20 +315,25 @@ def recommended(tws: List[Tweak]) -> List[Tweak]:
 
 
 # ------------------------------------------------------------------ applying (user side)
-def missing_packages(ids: List[str], tws: List[Tweak]) -> List[str]:
-    want = sorted({p for t in tws if t.id in ids for p in t.packages})
+def _not_here(want: List[str]) -> List[str]:
+    """Which of these packages the system doesn't have. A repository's own build counts for the AUR's "-git" one:
+    CachyOS ships cachyos-ananicy-rules, and the tweak looked as if something had taken its package away (VM 01-01)."""
     if not want:
         return []
-    p = subprocess.run(["pacman", "-T"] + want, capture_output=True, text=True)
-    return [x for x in p.stdout.split() if x]
+    def lacks(names):
+        return subprocess.run(["pacman", "-T"] + names, capture_output=True, text=True).stdout.split()
+    gone = lacks(want)
+    plain = {n[:-4]: n for n in gone if n.endswith("-git")}
+    here = set(plain) - set(lacks(sorted(plain))) if plain else set()
+    return [n for n in gone if n not in {plain[p] for p in here}]
+
+
+def missing_packages(ids: List[str], tws: List[Tweak]) -> List[str]:
+    return _not_here(sorted({p for t in tws if t.id in ids for p in t.packages}))
 
 
 def missing_aur(ids: List[str], tws: List[Tweak]) -> List[str]:
-    want = sorted({p for t in tws if t.id in ids for p in t.aur})
-    if not want:
-        return []
-    p = subprocess.run(["pacman", "-T"] + want, capture_output=True, text=True)
-    return [x for x in p.stdout.split() if x]
+    return _not_here(sorted({p for t in tws if t.id in ids for p in t.aur}))
 
 
 def write_plan(changes: Dict[str, bool]) -> str:
@@ -391,3 +396,94 @@ def mark_restart(titles: List[str]):
     with open(_RESTART, "w") as f:
         json.dump({"boot": _boot_id(), "items": items}, f)
 
+
+
+# ------------------------------------------------------------------ still as the user set them? (user 01-01)
+_WANTED = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "plundergear",
+                       "tweaks-wanted.json")      # {"on": [ids the user has on], "told": [ids a notification was about]}
+DRIFT = {"off": "Something switched it off.", "file": "Its settings file was changed or is gone.",
+         "value": "The system uses another value now.", "stopped": "Its service isn't running.",
+         "package": "A package it needs is gone."}
+
+
+def _wanted_read() -> Optional[dict]:
+    try:
+        st = json.load(open(_WANTED))
+        return {k: [x for x in st.get(k, []) if isinstance(x, str)] for k in ("on", "told")}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def _wanted_write(st: dict):
+    if os.environ.get("PLUNDERGEAR_DRYRUN"):
+        return
+    try:
+        os.makedirs(os.path.dirname(_WANTED), exist_ok=True)
+        tmp = f"{_WANTED}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump({k: sorted(set(v)) for k, v in st.items()}, f)
+        os.replace(tmp, _WANTED)
+    except OSError:
+        pass
+
+
+def _mine(t: Tweak) -> bool:
+    """Counts as the user's own choice at the first look (Bluetooth is simply on everywhere)."""
+    return t.on and t.shown and not t.by_distro and not t.by_kernel and t.id != "bluetooth"
+
+
+def wanted(tws: List[Tweak]) -> List[str]:
+    """What should be on. The first time: what is on now."""
+    st = _wanted_read()
+    if st is None:
+        st = {"on": [t.id for t in tws if _mine(t)], "told": []}
+        _wanted_write(st)
+    return st["on"]
+
+
+def changed_by_user(changes: Dict[str, bool]):
+    """Switched here: from now on that is how it should be (on only when it really came on)."""
+    st = _wanted_read()
+    if st is None:
+        st = {"on": [t.id for t in all_tweaks() if _mine(t) and t.id not in changes], "told": []}
+    R._ENABLED.clear()
+    on = [k for k, v in changes.items() if v and (psd_on() if k == "psd" else R.is_on(k))]
+    st["on"] = [x for x in st["on"] if changes.get(x) is not False] + on
+    st["told"] = [x for x in st["told"] if x not in changes]
+    _wanted_write(st)
+
+
+def leave(ids: List[str]):
+    """"Leave them": as they are now is fine - not looked after until they are switched here again."""
+    st = _wanted_read() or {"on": [], "told": []}
+    _wanted_write({k: [x for x in v if x not in ids] for k, v in st.items()})
+
+
+def drifted(tws: List[Tweak]) -> List[tuple]:
+    """[(tweak, DRIFT key)]: on by the user's choice, but something (an update, another program) changed it."""
+    fake = os.environ.get("PLUNDERGEAR_FAKE_DRIFT")               # dev aid (screenshots): "zram:value,pacman:off"
+    if fake:
+        by = {t.id: t for t in tws}
+        return [(by[i], w) for i, _c, w in (x.partition(":") for x in fake.split(",")) if i in by]
+    want, later, out = set(wanted(tws)), restart_needed(), []
+    for t in tws:
+        if t.id not in want or not t.shown or t.by_distro or t.by_kernel or t.title in later:
+            continue
+        why = ("" if psd_on() else "off") if t.id == "psd" else R.drift(t.id)
+        if not why and (missing_packages([t.id], tws) or missing_aur([t.id], tws)):
+            why = "package"
+        if why:
+            out.append((t, why))
+    return out
+
+
+def news(found: List[tuple]) -> List[Tweak]:
+    """The ones no notification was about yet (one that is fine again counts as new the next time)."""
+    st = _wanted_read()
+    if st is None:
+        return []
+    ids = [t.id for t, _w in found]
+    new = [t for t, _w in found if t.id not in st["told"]]
+    if sorted(ids) != sorted(st["told"]):
+        _wanted_write({"on": st["on"], "told": ids})
+    return new

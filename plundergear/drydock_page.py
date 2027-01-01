@@ -20,6 +20,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
+from plundergear.attempt import attempt
 from plundergear.dialogs import no_wheel
 from plundergear import reflow
 from plundergear.reflow import Cols, Flex
@@ -34,7 +35,7 @@ TABS = [("updates", "Updates"), ("news", "Arch news"), ("history", "History"), (
         ("drivehealth", "Drive health"), ("commands", "Commands"), ("messages", "System messages")]
 SOURCE_NAME = {"pacman": drydock.system_name(), "aur": "AUR", "flatpak": "Flathub"}
 KEYRINGS = drydock.KEYRINGS
-DRY_ACTIONS = ("update", "clean", "mirrors", "sources", "snapper-setup", "snapper-restore", "snapper-part", "snapper-tidy", "service", "config", "firmware",
+DRY_ACTIONS = ("update", "clean", "mirrors", "sources", "snapper-setup", "snapper-restore", "snapper-part", "snapper-tidy", "snapper-keep", "service", "config", "firmware",
                "restart-stale", "back", "let-update")
 
 
@@ -188,7 +189,7 @@ class ReadWindow(Gtk.Window):
         self.show_all()
 
         def work():
-            text = drydock.news_text(n)
+            text = attempt("", drydock.news_text, n)
             GLib.idle_add(self._show, text)
         threading.Thread(target=work, daemon=True).start()
 
@@ -212,6 +213,27 @@ def _ago(t: float) -> str:
         return f"{int(d // 3600)} hours ago"
     days = int(d // 86400)
     return "yesterday" if days == 1 else f"{days} days ago"
+
+
+def fill_bit_by_bit(flow, rows, make, first: int = 60, more: int = 30):
+    """A long list, complete: the first screens at once, the rest a few at a time while the window is idle - it never
+    stands still for hundreds of cards. Stops when the page is built again."""
+    rows = list(rows)
+    st = {"at": first, "alive": True}
+    flow.connect("destroy", lambda *_: st.update(alive=False))
+    for r in rows[:first]:
+        make(r)
+
+    def go():
+        if not st["alive"] or st["at"] >= len(rows):
+            return False
+        for r in rows[st["at"]:st["at"] + more]:
+            make(r)
+        st["at"] += more
+        flow.show_all()
+        return st["at"] < len(rows)
+    if len(rows) > first:
+        GLib.idle_add(go)
 
 
 class DryDockPage:
@@ -313,6 +335,8 @@ class DryDockPage:
         cfg = tray_mod.check_settings()
         every = {"hourly": 3600, "none": 0}.get(cfg["repeat"],
                                                 cfg["every"] * (60 if cfg["unit"] == "minutes" else 3600))
+        if every and getattr(self.cargo, "update_error", ""):
+            every = min(every, 300)                      # nothing answered: not a whole hour until the next try
         last = getattr(self.cargo, "last_look", 0) or self._started
         if every and time.time() - last >= every and self.cargo.index and self.cargo.installer.current is None:
             self.cargo._check_updates()
@@ -353,6 +377,7 @@ class DryDockPage:
         configs = drydock.config_leftovers()
         # each one's risk read here too: it opens both copies (7 s on the window's thread in a cold VM, 12-09)
         return {"units": drydock.failed_units(), "disks": drydock.disks(), "configs": configs,
+                "advice": {p: drydock.config_advice(p) for p in configs},
                 "risk": {p: drydock.config_risk(p) for p in configs}, "firmware": drydock.firmware(), "drives": drives}
 
     def _drive_health_card(self, d) -> Gtk.Widget:
@@ -685,12 +710,15 @@ class DryDockPage:
             self.body.pack_start(self._restart_card("Restart to finish the update", "A new kernel is in."),
                                  False, False, 0)
         if after.get("configs"):
-            c = _card("check-row", vertical=True, spacing=4)
+            row = _card("check-row")
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             c.pack_start(_label(f"{len(after['configs'])} settings file{'s' if len(after['configs']) > 1 else ''} "
                                 "came with a new version", "card-value-sm"), False, False, 0)
-            c.pack_start(_label("Yours stays in use. Only act if a news item says so: " + ", ".join(os.path.basename(p) for p in after["configs"][:6]),
+            c.pack_start(_label(i18n.Raw(", ".join(os.path.basename(p).rsplit(".", 1)[0] for p in after["configs"])),
                                 "card-note", wrap=True), False, False, 0)
-            self.body.pack_start(c, False, False, 0)
+            row.pack_start(c, True, True, 0)
+            row.pack_end(_button("Open Settings files", "chip", cb=lambda: self.show_tab("configs")), False, False, 0)
+            self.body.pack_start(row, False, False, 0)
 
         if job is None:
             self._stale_card()
@@ -816,7 +844,13 @@ class DryDockPage:
             flow.set_max_children_per_line(3)
             flow.set_column_spacing(10)
             flow.set_row_spacing(8)
-            for name, old, new in rows[:60]:
+
+            def card(row, flow=flow, count=count, kind=kind):
+                name, old, new = row
+                if name in self._gone:                # went in while the list was still being built
+                    count.left = max(0, count.left - 1)
+                    count.set_text(f"{SOURCE_NAME[kind]}  ·  {count.left}")
+                    return
                 r = _card("upd-row", vertical=True, spacing=2)
                 r.pack_start(_label(name, "card-value-sm", lines=1), False, False, 0)
                 v = _label("", "card-note upd-version", lines=1)
@@ -829,8 +863,7 @@ class DryDockPage:
                 self._upd_rows[name] = (ch, count, kind)
             self.body.pack_start(flow, False, False, 0)
             count.section.append(flow)
-            if len(rows) > 60:
-                self.body.pack_start(_label(f"…and {len(rows) - 60} more", "card-note"), False, False, 0)
+            fill_bit_by_bit(flow, rows, card)         # every one of them (user 01-01: never "…and 40 more")
 
     def _pkg_updated(self, job: Job, name: str):
         """A package of the running update went in: its card fades out and the others close up (user 12-09)."""
@@ -1036,7 +1069,8 @@ class DryDockPage:
                 flow.set_max_children_per_line(2)
                 flow.set_column_spacing(10)
                 flow.set_row_spacing(8)
-                for c in day.changes[:300]:
+
+                def change(c, flow=flow):
                     r = _card("upd-row", spacing=8)
                     tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                     tb.pack_start(_label(i18n.Raw(c.name), "card-value-sm", lines=1), False, False, 0)
@@ -1057,6 +1091,7 @@ class DryDockPage:
                     ch.set_can_focus(False)
                     ch.add(r)
                     flow.add(ch)
+                fill_bit_by_bit(flow, day.changes, change)
                 card.pack_start(flow, False, False, 0)
             box.pack_start(card, False, False, 0)
         if pages > 1:
@@ -1107,7 +1142,7 @@ class DryDockPage:
         tags = {M.FIX: ("NEEDS FIXING", "news-tag danger-tag"), M.LOOK: ("WORTH A LOOK", "src-tag src-tag-warn"),
                 M.OK: ("HARMLESS", "src-tag src-tag-on"), M.UNKNOWN: ("NOT KNOWN", "src-tag")}
         opened = getattr(self, "msg_open", set())
-        for i, g in enumerate(gs[:80]):
+        for g in gs:
             c = _card("check-row", vertical=True, spacing=6)
             head = Gtk.Box(spacing=10)
             tag, css = tags[g.verdict]
@@ -1259,23 +1294,14 @@ class DryDockPage:
         cfg = drydock.snap_settings()
         when = [w for w, on in (("before updates", cfg["before_update"]), ("after updates", cfg["after_update"]),
                                 ("before clean-ups", cfg["before_clean"])) if on]
-        # whole sentences (each one translatable): "Taken {a}", "Taken {a} and {b}", "Taken {a}, {b} and {c}"
-        if len(when) == 3:
-            a, b, c = when
-            taken = f"Taken {a}, {b} and {c}"
-        elif len(when) == 2:
-            a, b = when
-            taken = f"Taken {a} and {b}"
-        elif when:
-            a = when[0]
-            taken = f"Taken {a}"
-        else:
-            taken = "Taken when you ask"
+        taken = self._taken_text(when)
         n, keep = len(st.snapshots), cfg["keep"]
         line = " · ".join([taken] + (["in the boot menu"] if st.grub_btrfs else []) + [f"{n} of at most {keep} kept"])
         t.pack_start(_label(line, "card-note", wrap=True), False, False, 0)
         c.pack_start(t, True, True, 0)
-        if st.allowed:
+        if getattr(self, "_snap_busy", False):
+            c.pack_end(_label("Working…", "app-state"), False, False, 0)
+        elif st.allowed:
             c.pack_end(_button("Take one now", cb=self._take_snapshot), False, False, 0)
         self.body.pack_start(c, False, False, 0)
         if not st.allowed:
@@ -1332,7 +1358,7 @@ class DryDockPage:
         alive = {n for r in rows_all for n in r.numbers}
         self.snap_sel &= alive
         can = [r for r in rows if st.booted not in r.numbers]
-        if rows and restoring is None:
+        if rows and restoring is None and not getattr(self, "_snap_busy", False):
             bar = Gtk.Box(spacing=8)
             nsel = len(self.snap_sel)
             if nsel:
@@ -1399,7 +1425,7 @@ class DryDockPage:
             if restoring is not None and restoring.snapshot == s.number:
                 right.pack_end(_label("Restoring…", "app-state"), False, False, 0)
             elif restoring is None and not st.booted:
-                tip = "Back to how it was before this package change" if row.packages else None
+                tip = "Back to how it was before this package change" if s.kind == "pre" else None
                 rb = _button("Restore", "chip", cb=lambda s=s: self._restore(s.number, s))
                 if tip:
                     rb.set_tooltip_text(tip)
@@ -1408,6 +1434,20 @@ class DryDockPage:
             self.body.pack_start(r, False, False, 0)
         if pages > 1:
             self.body.pack_start(pager(pages, self.snap_page, self._snap_to), False, False, 0)
+
+    @staticmethod
+    def _taken_text(when) -> str:
+        # whole sentences (each one translatable): "Taken {a}", "Taken {a} and {b}", "Taken {a}, {b} and {c}"
+        if len(when) == 3:
+            a, b, c = when
+            return f"Taken {a}, {b} and {c}"
+        if len(when) == 2:
+            a, b = when
+            return f"Taken {a} and {b}"
+        if when:
+            a = when[0]
+            return f"Taken {a}"
+        return "Taken when you ask"
 
     def _snap_settings_card(self) -> Gtk.Widget:
         """How many stay, and when Dry dock takes one by itself."""
@@ -1462,23 +1502,18 @@ class DryDockPage:
         row.pack_start(_label("snapshots - the oldest go first.", "card-note", wrap=True), True, True, 0)
         save = _button("Save", "chip", cb=lambda: self._save_keep(int(spin.get_value())))
         save.set_sensitive(False)
-        spin.connect("value-changed", lambda *_: save.set_sensitive(int(spin.get_value()) != cfg["keep"]))
+        setting = self._job("snapper-keep") is not None
+        spin.set_sensitive(not setting)
+        spin.connect("value-changed", lambda *_: save.set_sensitive(int(spin.get_value()) != cfg["keep"] and not setting))
         row.pack_end(save, False, False, 0)
         c.pack_start(row, False, False, 0)
         return c
 
     def _save_keep(self, n: int):
-        def work():
-            ok, err = drydock.set_snap_keep(n)
-            GLib.idle_add(done, ok, err)
-
-        def done(ok, err):
-            if not ok:
-                from plundergear import dialogs
-                dialogs.ask(self.widget.get_toplevel(), None, "It did not work", err[:300], ok="OK", cancel="")
-            self._load("snaps", self._read_snaps)
-            return False
-        threading.Thread(target=work, daemon=True).start()
+        e = Entry(key="dry:snapkeep", name="snapshots", icon_name="drive-harddisk")
+        job = Job("snapper-keep", e, SourceRef("pacman", "snapper"))
+        job.target = str(max(5, min(200, n)))
+        self._add(job)
 
     def _snap_to(self, page):
         self.snap_page = page
@@ -1718,7 +1753,7 @@ class DryDockPage:
 
     def clean_these(self, items):
         """Deck's "Clean now" (user 12-09): what Clean-up ticks at first, asked once, then cleaned."""
-        self.clean = list(items)
+        self.clean, self._clean_at = list(items), time.monotonic()
         self.picked = {i.id: i.default for i in self.clean}
         self._parts = {}
         self.part_off = {}
@@ -1780,10 +1815,11 @@ class DryDockPage:
                 ok, err = fn()
             except Exception as e:                       # noqa: BLE001 - shown to the user
                 ok, err = False, str(e)
-            marks = tidy and ok and drydock.number_markers()
+            marks = tidy and ok and attempt(False, drydock.number_markers)
             GLib.idle_add(finish, ok, err, marks)
 
         def finish(ok, err, marks=False):
+            self._snap_busy = False
             if marks and self._job("snapper-tidy") is None:
                 e = Entry(key="dry:tidy", name="snapshot numbers", icon_name="drive-harddisk")
                 self._add(Job("snapper-tidy", e, SourceRef("pacman", "snapper")))
@@ -1794,12 +1830,20 @@ class DryDockPage:
             return False
         if os.environ.get("PLUNDERGEAR_DRYRUN"):
             return
+        if getattr(self, "_snap_busy", False):           # a second click: one at a time
+            return
+        self._snap_busy = True
+        self._redraw()
         threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ clean-up
     def _build_clean(self):
         job = self._job("clean")
+        if self.clean is not None and job is None and time.monotonic() - getattr(self, "_clean_at", 0) > 1800 and \
+                not getattr(self, "_open", None):
+            self.clean = None                            # half an hour old: measured again
         if self.clean is None:
+            self._clean_at = time.monotonic()
             self._load("clean", self._read_clean)
             self.body.pack_start(_label("Measuring what could go…", "card-note"), False, False, 0)
             return
@@ -1820,6 +1864,9 @@ class DryDockPage:
             hero.pack_end(_button("Clean up", cb=self._clean, sensitive=bool(picked)), False, False, 0)
             hero.pack_end(_button("Measure again", "chip", cb=self._remeasure), False, False, 0)
         self.body.pack_start(hero, False, False, 0)
+        if not self.clean:
+            from plundergear.calm_art import all_good
+            self.body.pack_start(all_good("All clean", "There is nothing to clean up.", "boat"), False, False, 0)
         for item in self.clean:
             outer = _card("check-row", vertical=True, spacing=8)
             r = Gtk.Box(spacing=14)
@@ -1841,7 +1888,7 @@ class DryDockPage:
             r.pack_end(_label(drydock.human(size) if size >= 0 else "", "clean-size" if size >= 0
                               else "card-note"), False, False, 0)
             outer.pack_start(r, False, False, 0)
-            if item.id not in ("journal", "flatpak-unused"):
+            if item.id != "journal" and not (item.id == "flatpak-unused" and not item.names):
                 outer.pack_start(self._clean_inside(item, job), False, False, 0)
             self.body.pack_start(outer, False, False, 0)
 
@@ -1908,8 +1955,8 @@ class DryDockPage:
         off = self.part_off.setdefault(item.id, set())
         lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         lst.get_style_context().add_class("clean-list")
-        LIMIT = 300
-        for p in parts[:LIMIT]:
+
+        def line(p):
             row = Gtk.Box(spacing=10)
             if pickable:
                 pc = Gtk.CheckButton()
@@ -1923,8 +1970,7 @@ class DryDockPage:
             if p["size"]:
                 row.pack_end(_label(drydock.human(p["size"]), "card-note"), False, False, 0)
             lst.pack_start(row, False, False, 0)
-        if len(parts) > LIMIT:
-            lst.pack_start(_label(f"…and {len(parts) - LIMIT} more", "card-note"), False, False, 0)
+        fill_bit_by_bit(lst, parts, line)                # all of them
         if pickable and len(parts) > 1:
             allrow = Gtk.Box(spacing=8)
             allrow.pack_start(_button("Tick all", "chip", cb=lambda: self._all_parts(item, True)), False, False, 0)
@@ -1976,7 +2022,7 @@ class DryDockPage:
         self._redraw()
 
     CLEAN_ICONS = {"pkgcache": "package", "orphans": "package", "dropped": "package", "aurcache": "folder-down",
-                   "devcache": "folder-down", "browser": "globe", "thumbs": "image", "journal": "scroll-text",
+                   "devcache": "folder-down", "owncache": "folder-down", "browser": "globe", "thumbs": "image", "journal": "scroll-text",
                    "coredump": "bug", "flatpak-unused": "shapes", "flatpak-leftover": "shapes", "backups": "archive",
                    "old-systems": "hard-drive"}
 
@@ -1996,7 +2042,7 @@ class DryDockPage:
         tiles = [plan_dialog.Tile(self.CLEAN_ICONS.get(i.id, "trash-2"), i.title, i.warn or i.text,
                                   ([(drydock.human(i.size), "src-tag")] if i.size > 0 else []) +
                                   ([("CAN'T BE UNDONE", "src-tag src-tag-warn")] if i.warn else [])) for i in items]
-        snap = plan_dialog.snapshots_on() and drydock.snap_settings().get("before_clean", True)
+        snap = drydock.clean_needs_snapshot(items) and plan_dialog.snapshots_on() and drydock.snap_settings().get("before_clean", True)
         if not plan_dialog.ask(self.widget.get_toplevel(), "Delete these?", "Clean up", tiles=tiles,
                                notes=[("camera", "A snapshot of the system is taken first.")] if snap else [],
                                exact=lambda: [(i.title, drydock.clean_steps(i)) for i in items],
@@ -2083,11 +2129,11 @@ class DryDockPage:
                 "services": len(h.get("units") or []) + len(getattr(self, "stale", [])),
                 "configs": len(h.get("configs") or []),
                 "firmware": sum(1 for f in h.get("firmware") or [] if f.needed),
-                "drivehealth": sum(1 for d in h.get("disks") or [] if d.percent >= 90)}
+                "drivehealth": sum(1 for d in h.get("disks") or [] if d.tight)}
 
     def _health_count(self) -> int:
         h = self.health or {}
-        return (len(h.get("units") or []) + sum(1 for d in h.get("disks") or [] if d.percent >= 90)
+        return (len(h.get("units") or []) + sum(1 for d in h.get("disks") or [] if d.tight)
                 + len(h.get("configs") or []) + sum(1 for f in h.get("firmware") or [] if f.needed))
 
     # Health's parts live under other sidebar items now (11-30): each tab is its part alone
@@ -2202,14 +2248,14 @@ class DryDockPage:
             top = Gtk.Box(spacing=10)
             top.pack_start(_label(d.target, "card-value-sm"), False, False, 0)
             top.pack_end(_label(f"{drydock.human(d.avail)} free of {drydock.human(d.size)}",
-                                "clean-warn" if d.percent >= 90 else "card-note"), False, False, 0)
+                                "clean-warn" if d.tight else "card-note"), False, False, 0)
             r.pack_start(top, False, False, 0)
             bar = Gtk.ProgressBar()
             bar.set_fraction(d.percent / 100)
-            if d.percent >= 90:
+            if d.tight:
                 bar.get_style_context().add_class("bar-warn")
             r.pack_start(bar, False, False, 0)
-            if d.percent >= 90:
+            if d.tight:
                 r.pack_start(_label("Nearly full - Clean-up can make room.", "clean-warn"), False, False, 0)
             self.body.pack_start(r, False, False, 0)
 
@@ -2222,40 +2268,52 @@ class DryDockPage:
         free = [p for p in h["configs"] if ("config", p) not in busy]
         known = h.get("risk") or {}
         risk = {p: known[p] if p in known else drydock.config_risk(p) for p in h["configs"]}
+        known_a = h.get("advice") or {}
+        advice = {p: known_a[p] if p in known_a else drydock.config_advice(p) for p in h["configs"]}
         if len(free) > 1:
-            # several at once: one choice for all of them (each row can still be decided alone);
-            # a new copy that would break this distro (pacman.conf without its repos...) is never in "all"
-            news = [p for p in free if p.endswith(".pacnew") and not risk[p]]
-            r = _card("check-row")
-            r.pack_start(_label(f"{len(free)} files wait for a decision. Not sure? Keep yours - "
-                                "your settings stay, the new copies go.", "card-note", wrap=True), True, True, 0)
-            if news:
-                r.pack_end(_button(f"Use all new ones · {len(news)}" if len(news) != len(free) else
-                                   "Use all new ones", "chip", cb=lambda ps=news: self._config_all(ps, "new")),
-                           False, False, 0)
-            r.pack_end(_button("Keep all mine", cb=lambda ps=free: self._config_all(ps, "keep")), False, False, 0)
+            # several at once: one choice for all of them (each row can still be decided alone)
+            r = _card("check-row", vertical=True, spacing=8)
+            r.pack_start(_label(f"{len(free)} files wait for a decision. The green button is the better choice for each.",
+                                "card-note", wrap=True), False, False, 0)
+            btns = reflow.Wrap(10)
+            better = [p for p in free if advice[p][0] in ("keep", "new")]       # a merge is done one by one
+            if better:
+                btns.add_item(_button(f"Do the recommended · {len(better)}", "accent",
+                                      cb=lambda ps=better: self._config_better(ps, advice)))
+            btns.add_item(_button("Keep all mine", "chip", cb=lambda ps=free: self._config_all(ps, "keep")))
+            r.pack_start(btns, False, False, 0)
             self.body.pack_start(r, False, False, 0)
         for path in h["configs"]:
-            r = _card("check-row")
+            r = _card("check-row", vertical=True, spacing=8)
             tt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             tt.pack_start(_label(path.rsplit(".", 1)[0], "card-value-sm"), False, False, 0)
             tt.pack_start(_label("A new default came with an update" if path.endswith(".pacnew") else
                                  "Your old copy, kept when its program was removed", "card-note"), False, False, 0)
+            pick, why = advice[path]
             if risk[path]:
                 tt.pack_start(_label(risk[path], "clean-warn", wrap=True), False, False, 0)
-            r.pack_start(tt, True, True, 0)
+            elif why:
+                tt.pack_start(_label(why, "card-value-sm", wrap=True), False, False, 0)
+            r.pack_start(tt, False, False, 0)
             if ("config", path) in busy:
-                r.pack_end(_label("Working…", "app-state"), False, False, 0)
+                r.pack_start(_label("Working…", "app-state"), False, False, 0)
             else:
-                if not (path.endswith(".pacnew") and path[:-len(".pacnew")] in drydock.NEVER_NEW):
-                    r.pack_end(_button("Use the new one" if path.endswith(".pacnew") else "Use the old one", "chip",
-                                       cb=lambda p=path: self._config(p, "new")), False, False, 0)
-                r.pack_end(_button("Keep mine", cb=lambda p=path: self._config(p, "keep")), False, False, 0)
-                if path.endswith(".pacnew"):
-                    r.pack_end(_button("Merge…", "chip", cb=lambda p=path: self._merge(p)), False, False, 0)
-                r.pack_end(_button("Compare", "chip", cb=lambda p=path: self._show_text(
-                    f"{p.rsplit('/', 1)[-1]} - what differs", drydock.config_diff(p), mono=True, diff=True)),
-                           False, False, 0)
+                # the better one first and green; under the text, so a narrow window cuts nothing
+                new, orig = path.endswith(".pacnew"), path.rsplit(".", 1)[0]
+                btns = [("keep", _button("Keep mine" if new else "Delete the old copy", "accent" if pick == "keep" else
+                                         "chip", cb=lambda p=path: self._config(p, "keep")))]
+                if not (new and orig in drydock.NEVER_NEW):
+                    btns.append(("new", _button("Use the new one" if new else "Use the old one", "accent" if pick == "new"
+                                                else "chip", cb=lambda p=path: self._config(p, "new"))))
+                if new:
+                    btns.append(("merge", _button("Merge…", "accent" if pick == "merge" else "chip",
+                                                  cb=lambda p=path: self._merge(p))))
+                btns.append(("", _button("Compare", "chip", cb=lambda p=path: self._show_text(
+                    f"{p.rsplit('/', 1)[-1]} - what differs", drydock.config_diff(p), mono=True, diff=True))))
+                line = reflow.Wrap(10)
+                for _k, b in sorted(btns, key=lambda x: x[0] != pick or not pick):
+                    line.add_item(b)
+                r.pack_start(line, False, False, 0)
             self.body.pack_start(r, False, False, 0)
 
         # firmware
@@ -2324,6 +2382,23 @@ class DryDockPage:
                 return
         for path in paths:
             self._config(path, how, ask=False)
+
+    def _config_better(self, paths, advice):
+        """Each file the way its green button says - one question that names them."""
+        from plundergear import exact, plan_dialog
+        keep, new = ([p for p in paths if advice[p][0] == w] for w in ("keep", "new"))
+
+        def names(ps):
+            return ", ".join(os.path.basename(p.rsplit(".", 1)[0]) for p in ps)
+        text = "\n".join(([tr("Yours stays: {0}.").format(names(keep))] if keep else []) +
+                         ([tr("The new one comes in: {0}. Yours is kept as .plundergear-bak.").format(names(new))]
+                          if new else []))
+        if plan_dialog.ask(self.widget.get_toplevel(), f"Do the recommended for {len(paths)} files?", "Do it",
+                           text=i18n.Raw(text), icon="file-text",
+                           exact=lambda: [(p, exact.action("config-use-new" if p in new else "config-keep", p))
+                                          for p in paths]):
+            for p in paths:
+                self._config(p, advice[p][0], ask=False)
 
     MERGE_TOOLS = (("meld", "Meld"), ("kompare", "Kompare"), ("kdiff3", "KDiff3"))
 

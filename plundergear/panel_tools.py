@@ -246,7 +246,7 @@ def clean(ids) -> int:
         return 3
     st = Status(CLEAN)
     st.set(force=True, step="Measuring")
-    items = [i for i in (drydock.measure() or []) if i.id in ids]
+    items = drydock.measure(ids)
     if not items:
         st.set(force=True, state="done", step="Done", frac=1.0, finished=time.time(), message="Nothing to clean.")
         return 0

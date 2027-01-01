@@ -16,6 +16,7 @@ import shutil
 import tarfile
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from typing import List
 
@@ -80,22 +81,27 @@ def restore(path: str) -> str:
             head = json.loads(tar.extractfile("plundergear-settings.json").read())
         except (KeyError, AttributeError, ValueError, tarfile.TarError):
             return "This isn't a PlunderGear settings file."
+        except (OSError, EOFError, zlib.error):
+            return "The file is damaged - nothing was changed."
         if head.get("magic") != MAGIC:
             return "This isn't a PlunderGear settings file."
         old_home = head.get("home", "")
         taken = []
-        for m in tar.getmembers():
-            if not m.isfile() or m.size > MAX_FILE:
-                continue
-            tag, _s, rel = m.name.partition("/")
-            parts = Path(rel).parts
-            if tag not in ROOTS or not rel or rel.startswith("/") or ".." in parts:
-                continue
-            dst = Path(tmpd) / tag / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(m) as src, open(dst, "wb") as out:
-                shutil.copyfileobj(src, out)
-            taken.append((tag, rel, dst))
+        try:
+            for m in tar.getmembers():
+                if not m.isfile() or m.size > MAX_FILE:
+                    continue
+                tag, _s, rel = m.name.partition("/")
+                parts = Path(rel).parts
+                if tag not in ROOTS or not rel or rel.startswith("/") or ".." in parts:
+                    continue
+                dst = Path(tmpd) / tag / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(m) as src, open(dst, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                taken.append((tag, rel, dst))
+        except (OSError, EOFError, zlib.error, tarfile.TarError):    # cut short: nothing of it was put in place yet
+            return "The file is damaged - nothing was changed."
         if not taken:
             return "The file holds no settings."
         for tag, rel, src in taken:
